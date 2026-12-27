@@ -13,13 +13,13 @@ const TWA_SESSION_KEY = 'forma_twa_context_v1';
 const AUTH_SYNC_CHANNEL = 'forma_studio_auth_sync_v1';
 const AUTH_SYNC_STORAGE_KEY = 'forma_studio_auth_pulse_v1';
 
-export const CANONICAL_WEB_URL = 'https://tirthtpatel142.github.io/Forma-studio/';
+export const CANONICAL_WEB_URL = 'https://tirthtpatel142.github.io/FileWorks/';
 export const ANDROID_APK_DOWNLOAD_URL =
-  'https://github.com/Tirthtpatel142/Forma-studio/releases/latest/download/forma-studio.apk';
+  'https://github.com/Tirthtpatel142/FileWorks/releases/latest/download/forma-studio.apk';
 export const GITHUB_RELEASES_PAGE_URL =
-  'https://github.com/Tirthtpatel142/Forma-studio/releases';
+  'https://github.com/Tirthtpatel142/FileWorks/releases';
 export const GITHUB_APK_WORKFLOW_URL =
-  'https://github.com/Tirthtpatel142/Forma-studio/actions/workflows/build-apk.yml';
+  'https://github.com/Tirthtpatel142/FileWorks/actions/workflows/build-apk.yml';
 
 export interface ApkReleaseResolution {
   available: boolean;
@@ -258,7 +258,7 @@ export async function resolveLatestAndroidApkRelease(): Promise<ApkReleaseResolu
   const timeout = controller ? window.setTimeout(() => controller.abort(), 3800) : null;
   try {
     const resp = await fetch(
-      'https://api.github.com/repos/Tirthtpatel142/Forma-studio/releases/latest',
+      'https://api.github.com/repos/Tirthtpatel142/FileWorks/releases/latest',
       {
         headers: { Accept: 'application/vnd.github+json' },
         signal: controller?.signal,
