@@ -1109,7 +1109,7 @@ export const AuthModal: React.FC<AuthGateOrModalProps> = ({
                   You are in
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  Unlocking all 169 local studio tools...
+                  Unlocking all 170 local studio tools...
                 </div>
               </>
             )}

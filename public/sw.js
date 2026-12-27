@@ -1,6 +1,6 @@
-/* FileWorks Service Worker — Offline App-Shell & Local Asset Cache */
-const SHELL_CACHE = 'fileworks-shell-v7';
-const RUNTIME_CACHE = 'fileworks-runtime-v7';
+/* FileWorks Service Worker — Offline App-Shell & Safe Chunk Cache */
+const SHELL_CACHE = 'fileworks-shell-v8';
+const RUNTIME_CACHE = 'fileworks-runtime-v8';
 
 const CORE_SHELL_ASSETS = [
   './',
@@ -50,6 +50,25 @@ self.addEventListener('message', (event) => {
   }
 });
 
+function isExpectedAssetResponse(pathname, response) {
+  if (!response || !response.ok || response.type !== 'basic') return false;
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  // Guard against GitHub Pages 404.html / SPA HTML fallback poisoning JS or CSS caches
+  if (/\.(?:js|mjs)$/i.test(pathname)) {
+    return (
+      !contentType.includes('text/html') &&
+      (contentType.includes('javascript') || contentType.includes('ecmascript') || contentType === '')
+    );
+  }
+  if (/\.css$/i.test(pathname)) {
+    return !contentType.includes('text/html') && (contentType.includes('css') || contentType === '');
+  }
+  if (pathname.includes('/assets/')) {
+    return !contentType.includes('text/html');
+  }
+  return true;
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -66,12 +85,13 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.includes('/api/') || url.pathname.includes('/__/auth/')) return;
   if (url.pathname.endsWith('sw.js')) return;
 
-  // Navigation requests (?source=twa, ?source=pwa, etc.): Network-first with offline index.html fallback
+  // Navigation requests (?source=twa, ?source=pwa, etc.): Strict Network-First with cache: 'no-store'
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(new Request(request.url, { cache: 'no-store' }))
         .then((response) => {
-          if (response && response.ok) {
+          const ct = (response.headers.get('content-type') || '').toLowerCase();
+          if (response && response.ok && ct.includes('text/html')) {
             const clone = response.clone();
             caches.open(SHELL_CACHE).then((cache) => cache.put('./index.html', clone));
           }
@@ -88,18 +108,35 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static JS/CSS/Image bundles: Stale-While-Revalidate for fast cold starts in PWA & TWA
+  // Hashed JS/CSS/WASM assets: Network-First so newly deployed chunks always win; falls back offline
+  if (url.pathname.includes('/assets/') || /\.(?:js|mjs|css|wasm)$/i.test(url.pathname)) {
+    event.respondWith(
+      fetch(request)
+        .then((networkResp) => {
+          if (isExpectedAssetResponse(url.pathname, networkResp)) {
+            const copy = networkResp.clone();
+            caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, copy));
+            return networkResp;
+          }
+          return caches.match(request).then((cached) => cached || networkResp);
+        })
+        .catch(() => caches.match(request).then((cached) => cached || Response.error()))
+    );
+    return;
+  }
+
+  // Icons/manifests/static images: Stale-While-Revalidate (never cache HTML error responses)
   event.respondWith(
     caches.match(request, { ignoreSearch: false }).then((cached) => {
       const fetchPromise = fetch(request)
         .then((networkResp) => {
-          if (networkResp && networkResp.ok && networkResp.type === 'basic') {
+          if (isExpectedAssetResponse(url.pathname, networkResp)) {
             const copy = networkResp.clone();
             caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, copy));
           }
           return networkResp;
         })
-        .catch(() => cached);
+        .catch(() => cached || Response.error());
 
       return cached || fetchPromise;
     })

@@ -1,7 +1,19 @@
 import { createRoot } from 'react-dom/client';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import App from './App.tsx';
 import './index.css';
 import { detectCapacitorNative } from './utils/platformRuntime';
+import { recoverFromStaleChunkOnce } from './utils/resilientLazy';
+import { setPdfjsWorkerUrl } from './utils/pdfjsHelper';
+
+setPdfjsWorkerUrl(pdfWorkerUrl);
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    void recoverFromStaleChunkOnce();
+  });
+}
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator && !detectCapacitorNative()) {
   window.addEventListener('load', () => {

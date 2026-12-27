@@ -1267,8 +1267,9 @@ export interface EngineeringUnitPairConversion {
 }
 
 export function inferDefaultBridgeDimensionForTool(toolId: string): EngineeringBridgeDimension {
-  if (toolId === 'extra-13-length') return 'length';
+  if (toolId === 'extra-13-length' || toolId === 'extra-14-storage') return 'length';
   if (
+    toolId === 'extra-16-weight' ||
     toolId === 'extra-14-weight-mass' ||
     toolId === 'extra-29-bmi' ||
     toolId === 'extra-30-bmr-tdee' ||
@@ -1277,12 +1278,21 @@ export function inferDefaultBridgeDimensionForTool(toolId: string): EngineeringB
   ) {
     return 'mass';
   }
-  if (toolId === 'extra-15-area' || toolId === 'extra-16-volume') return 'area-volume';
+  if (
+    toolId === 'extra-20-area' ||
+    toolId === 'extra-18-volume' ||
+    toolId === 'extra-15-area' ||
+    toolId === 'extra-16-volume'
+  ) {
+    return 'area-volume';
+  }
   if (toolId === 'extra-17-speed' || toolId === 'extra-24-fuel-economy') return 'speed';
   if (toolId === 'extra-19-temperature') return 'temperature';
-  if (toolId === 'extra-20-pressure') return 'pressure';
+  if (toolId === 'extra-15-pressure' || toolId === 'extra-20-pressure') return 'pressure';
   if (toolId === 'extra-21-force-torque') return 'force-torque';
-  if (toolId === 'extra-22-energy' || toolId === 'extra-23-power') return 'power-energy';
+  if (toolId === 'extra-22-energy' || toolId === 'extra-23-power' || toolId === 'extra-35-ohms-law') {
+    return 'power-energy';
+  }
   return 'length';
 }
 

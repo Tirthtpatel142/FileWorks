@@ -26,7 +26,7 @@ const CHAPTERS: OnboardingChapter[] = [
     headlineLine1: 'Every file tool.',
     headlineLine2: 'Zero friction.',
     subtitle:
-      '169+ PDF, image, converter, and data tools unified inside one fast, fluid workspace.',
+      '170+ PDF, image, converter, archive, and data tools unified inside one fast, fluid workspace.',
     accentGradientClass:
       'text-blue-600 dark:text-blue-400',
     badgeClass:
@@ -64,7 +64,7 @@ const CHAPTERS: OnboardingChapter[] = [
 const ChapterHeroVisual: React.FC<{ id: OnboardingChapter['id'] }> = ({ id }) => {
   if (id === 'all-in-one') {
     return (
-      <div className="relative w-52 h-44 sm:w-64 sm:h-52 max-h-[27dvh] mx-auto flex items-center justify-center select-none pointer-events-none">
+      <div className="relative w-52 h-44 sm:w-64 sm:h-52 max-h-[25dvh] mx-auto flex items-center justify-center select-none pointer-events-none">
         {/* Soft Theme Radial Halo (pure CSS gradient, GPU compositor safe) */}
         <div
           aria-hidden="true"
@@ -81,7 +81,7 @@ const ChapterHeroVisual: React.FC<{ id: OnboardingChapter['id'] }> = ({ id }) =>
               <Layers className="w-5 h-5 text-blue-600 dark:text-blue-400" />
             </div>
             <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100/80 dark:bg-slate-800/80 text-[10px] font-mono font-bold text-slate-700 dark:text-slate-200">
-              169+ Tools
+              170+ Tools
             </div>
           </div>
 

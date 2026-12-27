@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { StudioTool } from '../data/toolsCatalog';
 import { AnimatedCircularIcon } from './AnimatedMotion';
+import { ZipBombCompressionTool } from './ZipBombCompressionTool';
 import {
   copyTextToClipboard,
   readTextFromClipboard,
@@ -381,7 +382,7 @@ function getDefaultToolState(toolId: string): Record<string, any> {
       };
     case 'extra-43-unicode-inspector':
       return {
-        input: 'FileWorks — 169 Tools ✓',
+        input: 'FileWorks — 170 Tools ✓',
       };
     default:
       return {};
@@ -499,20 +500,45 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
   } | null>(null);
   const [canvasResizeTick, setCanvasResizeTick] = useState<number>(0);
 
-  // Live Currency Exchange Rate State (#5 — Auto-updates on mount and every 60s for all 150+ currencies)
-  const [liveUsdRates, setLiveUsdRates] = useState<Record<string, number>>(() => {
-    const map: Record<string, number> = {};
+  const FX_CACHE_KEY = 'fileworks_fx_rates_cache_v1';
+
+  const initialFx = useMemo<{
+    rates: Record<string, number>;
+    source: 'live-market' | 'cached' | 'baseline-fallback';
+    syncTime: string;
+  }>(() => {
+    const baseMap: Record<string, number> = {};
     OFFLINE_CURRENCIES.forEach((c) => {
-      map[c.code] = c.ratePerUsd;
+      baseMap[c.code] = c.ratePerUsd;
     });
-    return map;
-  });
-  const [rateSource, setRateSource] = useState<'live-market' | 'baseline-fallback'>(
-    'baseline-fallback'
+    try {
+      const saved = window.localStorage.getItem(FX_CACHE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && parsed.rates && typeof parsed.rates === 'object') {
+          return {
+            rates: { ...baseMap, ...parsed.rates, USD: 1.0 },
+            source: 'cached',
+            syncTime: String(parsed.syncTime || 'Cached'),
+          };
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return {
+      rates: baseMap,
+      source: 'baseline-fallback',
+      syncTime: 'Not synced',
+    };
+  }, []);
+
+  // Live Currency Exchange Rate State (#5 — Auto-updates on mount and every 60s via live HTTPS providers)
+  const [liveUsdRates, setLiveUsdRates] = useState<Record<string, number>>(initialFx.rates);
+  const [rateSource, setRateSource] = useState<'live-market' | 'cached' | 'baseline-fallback'>(
+    initialFx.source
   );
-  const [lastRateSyncTime, setLastRateSyncTime] = useState<string>(() =>
-    new Date().toTimeString().slice(0, 8)
-  );
+  const [lastRateSyncTime, setLastRateSyncTime] = useState<string>(initialFx.syncTime);
   const [isSyncingRates, setIsSyncingRates] = useState<boolean>(false);
 
   // Live ticking UTC clock state for #28 World Time Converter
@@ -549,47 +575,83 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
     return list;
   }, [liveUsdRates]);
 
-  const fetchLiveCurrencyRates = async (force = false) => {
-    setIsSyncingRates(true);
+  const fetchWithTimeout = async (url: string, ms = 4500): Promise<any> => {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), ms);
     try {
-      const resp = await fetch(`/api/v1/currency-rates${force ? '?force=1' : ''}`);
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data && data.rates && typeof data.rates === 'object') {
-          setLiveUsdRates((prev) => {
-            const next = { ...prev, ...data.rates };
-            next.USD = 1.0;
-            return next;
-          });
-          setRateSource(data.source === 'live-market' ? 'live-market' : 'baseline-fallback');
-          setLastRateSyncTime(new Date().toTimeString().slice(0, 8));
-          setIsSyncingRates(false);
-          return;
-        }
-      }
-    } catch {
-      // Fallback to direct public FX endpoint below
+      const resp = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return await resp.json();
+    } finally {
+      window.clearTimeout(timer);
     }
+  };
 
-    try {
-      const resp2 = await fetch('https://open.er-api.com/v6/latest/USD');
-      if (resp2.ok) {
-        const data2 = await resp2.json();
-        if (data2 && data2.rates && typeof data2.rates === 'object') {
+  const fetchLiveCurrencyRates = async (_force = false) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setIsSyncingRates(false);
+      return;
+    }
+    setIsSyncingRates(true);
+
+    const providers: Array<() => Promise<Record<string, number>>> = [
+      async () => {
+        const d = await fetchWithTimeout(
+          'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json'
+        );
+        const usd = d?.usd;
+        if (!usd || typeof usd !== 'object') throw new Error('Invalid jsdelivr FX payload');
+        const out: Record<string, number> = {};
+        for (const [k, v] of Object.entries(usd)) {
+          if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k.toUpperCase()] = v;
+        }
+        return out;
+      },
+      async () => {
+        const d = await fetchWithTimeout('https://latest.currency-api.pages.dev/v1/currencies/usd.json');
+        const usd = d?.usd;
+        if (!usd || typeof usd !== 'object') throw new Error('Invalid pages.dev FX payload');
+        const out: Record<string, number> = {};
+        for (const [k, v] of Object.entries(usd)) {
+          if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k.toUpperCase()] = v;
+        }
+        return out;
+      },
+      async () => {
+        const d = await fetchWithTimeout('https://open.er-api.com/v6/latest/USD');
+        if (!d?.rates || typeof d.rates !== 'object') throw new Error('Invalid ER-API payload');
+        return d.rates as Record<string, number>;
+      },
+      async () => {
+        const d = await fetchWithTimeout('https://api.frankfurter.app/latest?from=USD');
+        if (!d?.rates || typeof d.rates !== 'object') throw new Error('Invalid Frankfurter payload');
+        return d.rates as Record<string, number>;
+      },
+    ];
+
+    for (const loadProvider of providers) {
+      try {
+        const fetched = await loadProvider();
+        if (fetched && Object.keys(fetched).length >= 15) {
+          const syncTime = new Date().toTimeString().slice(0, 8);
           setLiveUsdRates((prev) => {
-            const next = { ...prev, ...data2.rates };
-            next.USD = 1.0;
+            const next = { ...prev, ...fetched, USD: 1.0 };
+            try {
+              window.localStorage.setItem(FX_CACHE_KEY, JSON.stringify({ rates: next, syncTime }));
+            } catch {}
             return next;
           });
           setRateSource('live-market');
-          setLastRateSyncTime(new Date().toTimeString().slice(0, 8));
+          setLastRateSyncTime(syncTime);
+          setIsSyncingRates(false);
+          return;
         }
+      } catch {
+        // Try next public CORS FX endpoint
       }
-    } catch {
-      setLastRateSyncTime(new Date().toTimeString().slice(0, 8));
-    } finally {
-      setIsSyncingRates(false);
     }
+
+    setIsSyncingRates(false);
   };
 
   useEffect(() => {
@@ -598,7 +660,12 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
     const intervalId = setInterval(() => {
       fetchLiveCurrencyRates(false);
     }, 60_000);
-    return () => clearInterval(intervalId);
+    const onOnline = () => fetchLiveCurrencyRates(true);
+    window.addEventListener('online', onOnline);
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener('online', onOnline);
+    };
   }, [activeTool.id]);
 
   useEffect(() => {
@@ -920,7 +987,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   Monthly Interest Rate (r_m %)
                 </label>
                 <input
-                  type="number"
+                  type="number" inputMode="decimal"
                   step="0.05"
                   value={toolState.monthlyRate}
                   onChange={(e) => updateState({ monthlyRate: parseNumInput(e.target.value) })}
@@ -932,7 +999,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   Reference Principal / Balance ($)
                 </label>
                 <input
-                  type="number"
+                  type="number" inputMode="decimal"
                   step="500"
                   value={toolState.loanBalance}
                   onChange={(e) => updateState({ loanBalance: parseNumInput(e.target.value) })}
@@ -1043,7 +1110,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     : 'Hourly Wage Rate ($/hr)'}
                 </label>
                 <input
-                  type="number"
+                  type="number" inputMode="decimal"
                   step={mode === 'annual-to-hourly' ? '1000' : '0.5'}
                   value={toolState.amount}
                   onChange={(e) => updateState({ amount: parseNumInput(e.target.value) })}
@@ -1057,7 +1124,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Hours / Week
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min={1}
                     max={168}
                     value={toolState.hoursPerWeek}
@@ -1070,7 +1137,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Weeks / Year
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min={1}
                     max={52}
                     value={toolState.weeksPerYear}
@@ -1153,7 +1220,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   Beginning Value (V_0)
                 </label>
                 <input
-                  type="number"
+                  type="number" inputMode="decimal"
                   value={toolState.beginValue}
                   onChange={(e) => updateState({ beginValue: parseNumInput(e.target.value) })}
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -1164,7 +1231,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   Ending Value (V_n)
                 </label>
                 <input
-                  type="number"
+                  type="number" inputMode="decimal"
                   value={toolState.endValue}
                   onChange={(e) => updateState({ endValue: parseNumInput(e.target.value) })}
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -1175,7 +1242,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   Number of Periods / Years (n)
                 </label>
                 <input
-                  type="number"
+                  type="number" inputMode="decimal"
                   min={0.1}
                   step="1"
                   value={toolState.years}
@@ -1257,7 +1324,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Initial Principal ($)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.principal}
                     onChange={(e) => updateState({ principal: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
@@ -1268,7 +1335,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Annual Rate (r %)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     step="0.25"
                     value={toolState.annualRate}
                     onChange={(e) => updateState({ annualRate: parseNumInput(e.target.value) })}
@@ -1299,7 +1366,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Time Horizon (Years)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min={1}
                     max={100}
                     value={toolState.years}
@@ -1315,7 +1382,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Recurring Deposit ($)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.contribution}
                     onChange={(e) => updateState({ contribution: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
@@ -1510,17 +1577,33 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
             {/* Dynamic Live Rate Telemetry Badge for ONLY the Active Selected Currency Pair */}
             <div className="p-3 sm:p-3.5 bg-emerald-50/80 dark:bg-emerald-950/35 border border-emerald-200 dark:border-emerald-900/70 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 font-mono text-emerald-900 dark:text-emerald-200">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    rateSource === 'live-market'
+                      ? 'bg-emerald-500'
+                      : rateSource === 'cached'
+                      ? 'bg-amber-500'
+                      : 'bg-slate-400'
+                  }`}
+                />
                 <span>
-                  Live Market Rate:{' '}
+                  {rateSource === 'live-market'
+                    ? 'Live Market Rate: '
+                    : rateSource === 'cached'
+                    ? 'Cached Market Rate: '
+                    : 'Offline Baseline Rate: '}
                   <strong>
                     1 {fromCode} = {showSymbols ? toMeta.symbol : ''}
                     {formatCleanNumber(effectiveRate, 4)} {toCode}
                   </strong>{' '}
                   (Inverse: 1 {toCode} = {showSymbols ? fromMeta.symbol : ''}
                   {formatCleanNumber(inverseRate, 4)} {fromCode}) ·{' '}
-                  {rateSource === 'live-market' ? 'Live Market Feed' : 'Offline Fallback'} (Last
-                  synced: {lastRateSyncTime})
+                  {rateSource === 'live-market'
+                    ? 'Live Market Feed'
+                    : rateSource === 'cached'
+                    ? 'Saved Local Cache'
+                    : 'Offline Baseline (Connect for Live Sync)'}{' '}
+                  ({lastRateSyncTime})
                 </span>
               </div>
               <button
@@ -1560,7 +1643,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Amount
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.amount}
                     onChange={(e) => updateState({ amount: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -1657,7 +1740,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
 
                   {useCustom && (
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       step="0.0001"
                       value={toolState.customRate}
                       onChange={(e) => updateState({ customRate: parseNumInput(e.target.value) })}
@@ -1738,7 +1821,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Initial Value (V₁)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.v1}
                     onChange={(e) => updateState({ v1: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -1749,7 +1832,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Final Value (V₂)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.v2}
                     onChange={(e) => updateState({ v2: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -1783,7 +1866,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Percentage (X %)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.pctX}
                     onChange={(e) => updateState({ pctX: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -1794,7 +1877,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Base Amount (Y)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.pctY}
                     onChange={(e) => updateState({ pctY: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -1826,7 +1909,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Part Value (X)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.partX}
                     onChange={(e) => updateState({ partX: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -1837,7 +1920,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Total Value (Y)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.wholeY}
                     onChange={(e) => updateState({ wholeY: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -1897,7 +1980,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   Original Retail Price ($)
                 </label>
                 <input
-                  type="number"
+                  type="number" inputMode="decimal"
                   value={toolState.originalPrice}
                   onChange={(e) => updateState({ originalPrice: parseNumInput(e.target.value) })}
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -1923,7 +2006,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Discount Value ({dType === 'percent' ? '%' : '$'})
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.discountValue}
                     onChange={(e) => updateState({ discountValue: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
@@ -1937,7 +2020,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Extra Coupon / Promo (%)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.extraPromoPct}
                     onChange={(e) => updateState({ extraPromoPct: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
@@ -1948,7 +2031,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Sales Tax / GST (%)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     step="0.25"
                     value={toolState.taxPct}
                     onChange={(e) => updateState({ taxPct: parseNumInput(e.target.value) })}
@@ -2022,7 +2105,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   Bill Amount ($)
                 </label>
                 <input
-                  type="number"
+                  type="number" inputMode="decimal"
                   value={toolState.billAmount}
                   onChange={(e) => updateState({ billAmount: parseNumInput(e.target.value) })}
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -2067,7 +2150,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   Number of People Splitting
                 </label>
                 <input
-                  type="number"
+                  type="number" inputMode="decimal"
                   min={1}
                   max={100}
                   value={toolState.people}
@@ -2242,7 +2325,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Evaluate at x =
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     step="0.5"
                     value={toolState.evalX}
                     onChange={(e) => updateState({ evalX: parseNumInput(e.target.value) })}
@@ -2267,7 +2350,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   <div>
                     <span className="text-slate-400 block">Xmin</span>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.xMin}
                       onChange={(e) => updateState({ xMin: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-1.5 py-1"
@@ -2276,7 +2359,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   <div>
                     <span className="text-slate-400 block">Xmax</span>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.xMax}
                       onChange={(e) => updateState({ xMax: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-1.5 py-1"
@@ -2285,7 +2368,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   <div>
                     <span className="text-slate-400 block">Ymin</span>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.yMin}
                       onChange={(e) => updateState({ yMin: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-1.5 py-1"
@@ -2294,7 +2377,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   <div>
                     <span className="text-slate-400 block">Ymax</span>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.yMax}
                       onChange={(e) => updateState({ yMax: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-1.5 py-1"
@@ -2369,6 +2452,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
 
               <canvas
                 ref={graphCanvasRef}
+                data-swipe-ignore="true"
                 onMouseMove={(e) => updateGraphTraceFromClientX(e.clientX)}
                 onMouseLeave={() => setHoverCoord(null)}
                 onTouchStart={(e) => {
@@ -2377,7 +2461,8 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                 onTouchMove={(e) => {
                   if (e.touches[0]) updateGraphTraceFromClientX(e.touches[0].clientX);
                 }}
-                className="w-full h-[360px] rounded-lg border border-slate-200 dark:border-slate-800 cursor-crosshair touch-pan-y block"
+                className="w-full h-[360px] rounded-lg border border-slate-200 dark:border-slate-800 cursor-crosshair block"
+                style={{ touchAction: 'none' }}
               />
             </div>
           </div>
@@ -2444,7 +2529,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Coefficient {coef}
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       step="any"
                       value={toolState[coef]}
                       onChange={(e) => updateState({ [coef]: parseNumInput(e.target.value) })}
@@ -2837,7 +2922,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Term A
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.ratioA}
                     onChange={(e) => updateState({ ratioA: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
@@ -2848,7 +2933,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Term B
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.ratioB}
                     onChange={(e) => updateState({ ratioB: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
@@ -2859,7 +2944,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Target C
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.propC}
                     onChange={(e) => updateState({ propC: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
@@ -2939,7 +3024,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   Input Value ({fromMeta.symbol})
                 </label>
                 <input
-                  type="number"
+                  type="number" inputMode="decimal"
                   step="any"
                   value={toolState.value}
                   onChange={(e) => updateState({ value: parseNumInput(e.target.value) })}
@@ -3497,7 +3582,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Weight (kg)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.weightKg}
                       onChange={(e) => updateState({ weightKg: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -3508,7 +3593,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Height (cm)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.heightCm}
                       onChange={(e) => updateState({ heightCm: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -3522,7 +3607,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Weight (lb)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.weightLb}
                       onChange={(e) => updateState({ weightLb: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -3533,7 +3618,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Feet (ft)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.heightFt}
                       onChange={(e) => updateState({ heightFt: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -3544,7 +3629,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Inches (in)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.heightIn}
                       onChange={(e) => updateState({ heightIn: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-sm font-mono tabular-nums"
@@ -3668,7 +3753,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Age (Years)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     value={toolState.age}
                     onChange={(e) => updateState({ age: parseNumInput(e.target.value) })}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
@@ -3683,7 +3768,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Weight (kg)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.weightKg}
                       onChange={(e) => updateState({ weightKg: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
@@ -3694,7 +3779,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Height (cm)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.heightCm}
                       onChange={(e) => updateState({ heightCm: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
@@ -3708,7 +3793,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Weight (lb)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.weightLb}
                       onChange={(e) => updateState({ weightLb: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
@@ -3719,7 +3804,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Feet (ft)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.heightFt}
                       onChange={(e) => updateState({ heightFt: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
@@ -3730,7 +3815,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Inches (in)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       value={toolState.heightIn}
                       onChange={(e) => updateState({ heightIn: parseNumInput(e.target.value) })}
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
@@ -3896,7 +3981,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                         Weight (kg)
                       </label>
                       <input
-                        type="number"
+                        type="number" inputMode="decimal"
                         value={toolState.weightKg}
                         onChange={(e) => updateState({ weightKg: parseNumInput(e.target.value) })}
                         className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2.5 py-2 text-xs font-mono tabular-nums"
@@ -3907,7 +3992,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                         Height (cm)
                       </label>
                       <input
-                        type="number"
+                        type="number" inputMode="decimal"
                         value={toolState.heightCm}
                         onChange={(e) => updateState({ heightCm: parseNumInput(e.target.value) })}
                         className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2.5 py-2 text-xs font-mono tabular-nums"
@@ -3921,7 +4006,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                         Neck (cm)
                       </label>
                       <input
-                        type="number"
+                        type="number" inputMode="decimal"
                         value={toolState.neckCm}
                         onChange={(e) => updateState({ neckCm: parseNumInput(e.target.value) })}
                         className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2.5 py-2 text-xs font-mono tabular-nums"
@@ -3932,7 +4017,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                         Waist (cm)
                       </label>
                       <input
-                        type="number"
+                        type="number" inputMode="decimal"
                         value={toolState.waistCm}
                         onChange={(e) => updateState({ waistCm: parseNumInput(e.target.value) })}
                         className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2.5 py-2 text-xs font-mono tabular-nums"
@@ -3944,7 +4029,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                           Hip (cm)
                         </label>
                         <input
-                          type="number"
+                          type="number" inputMode="decimal"
                           value={toolState.hipCm}
                           onChange={(e) => updateState({ hipCm: parseNumInput(e.target.value) })}
                           className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2.5 py-2 text-xs font-mono tabular-nums"
@@ -3974,7 +4059,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                         Weight (lb)
                       </label>
                       <input
-                        type="number"
+                        type="number" inputMode="decimal"
                         value={toolState.weightLb}
                         onChange={(e) => updateState({ weightLb: parseNumInput(e.target.value) })}
                         className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2 py-2 text-xs font-mono tabular-nums"
@@ -3985,7 +4070,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                         Feet (ft)
                       </label>
                       <input
-                        type="number"
+                        type="number" inputMode="decimal"
                         value={toolState.heightFt}
                         onChange={(e) => updateState({ heightFt: parseNumInput(e.target.value) })}
                         className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2 py-2 text-xs font-mono tabular-nums"
@@ -3996,7 +4081,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                         Inches (in)
                       </label>
                       <input
-                        type="number"
+                        type="number" inputMode="decimal"
                         value={toolState.heightIn}
                         onChange={(e) => updateState({ heightIn: parseNumInput(e.target.value) })}
                         className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2 py-2 text-xs font-mono tabular-nums"
@@ -4010,7 +4095,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                         Neck (in)
                       </label>
                       <input
-                        type="number"
+                        type="number" inputMode="decimal"
                         step="0.25"
                         value={toolState.neckIn}
                         onChange={(e) => updateState({ neckIn: parseNumInput(e.target.value) })}
@@ -4022,7 +4107,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                         Waist (in)
                       </label>
                       <input
-                        type="number"
+                        type="number" inputMode="decimal"
                         step="0.25"
                         value={toolState.waistIn}
                         onChange={(e) => updateState({ waistIn: parseNumInput(e.target.value) })}
@@ -4035,7 +4120,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                           Hip (in)
                         </label>
                         <input
-                          type="number"
+                          type="number" inputMode="decimal"
                           step="0.25"
                           value={toolState.hipIn}
                           onChange={(e) => updateState({ hipIn: parseNumInput(e.target.value) })}
@@ -4128,7 +4213,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Loan Principal Amount ($)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       min={100}
                       step="1000"
                       value={toolState.principalAmount}
@@ -4141,7 +4226,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Annual Interest Rate (% APR)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       min={0}
                       max={40}
                       step="0.1"
@@ -4155,7 +4240,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Loan Tenure (Years)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       min={1}
                       max={50}
                       value={toolState.tenureYears}
@@ -4168,7 +4253,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       Extra Monthly Prepayment ($)
                     </label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       min={0}
                       step="50"
                       value={toolState.extraMonthlyPayment}
@@ -4354,7 +4439,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Variable Unit Cost ($)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min={0}
                     step="1"
                     value={toolState.unitCost}
@@ -4367,7 +4452,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Unit Selling Price ($)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min={0.01}
                     step="1"
                     value={toolState.sellingPrice}
@@ -4380,7 +4465,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Target Volume (Units Sold)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min={0}
                     step="10"
                     value={toolState.unitsSold}
@@ -4393,7 +4478,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Fixed Overhead Cost ($)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min={0}
                     step="500"
                     value={toolState.fixedOverheadCost}
@@ -4523,7 +4608,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     {activeLabels.labelA}
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min={0.001}
                     step="any"
                     value={toolState.inputA}
@@ -4536,7 +4621,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     {activeLabels.labelB}
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min={0.001}
                     step="any"
                     value={toolState.inputB}
@@ -4554,7 +4639,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   <div className="space-y-1">
                     <label className="text-[11px] font-mono text-slate-500">Resistor R₁ (Ω)</label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       min={0.1}
                       step="any"
                       value={toolState.resistorR1}
@@ -4565,7 +4650,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   <div className="space-y-1">
                     <label className="text-[11px] font-mono text-slate-500">Resistor R₂ (Ω)</label>
                     <input
-                      type="number"
+                      type="number" inputMode="decimal"
                       min={0.1}
                       step="any"
                       value={toolState.resistorR2}
@@ -4767,7 +4852,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Input Value
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min={0}
                     step="any"
                     value={toolState.value}
@@ -4798,7 +4883,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Base Root Font Size (px)
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min={8}
                     max={64}
                     value={toolState.baseFontPx}
@@ -4896,7 +4981,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     File / Payload Size
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min={0.01}
                     step="any"
                     value={toolState.fileSize}
@@ -4924,7 +5009,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Network Link Speed
                   </label>
                   <input
-                    type="number"
+                    type="number" inputMode="decimal"
                     min={0.1}
                     step="any"
                     value={toolState.bandwidthSpeed}
@@ -5910,6 +5995,23 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
     }
 
     // ------------------------------------------------------------------------
+    // #44 ZIP BOMB BUILDER & COMPRESSION LAB
+    // ------------------------------------------------------------------------
+    if (id === 'extra-44-zip-bomb-compression-studio') {
+      return {
+        summaryToCopy: 'FileWorks #44 ZIP Bomb Builder & Compression Lab (Nesting + LZ77/Huffman + EOCD Scanner)',
+        ui: (
+          <ZipBombCompressionTool
+            onNotify={onNotify}
+            isGuestMode={isGuestMode}
+            onRequireLogin={onRequireLogin}
+            onCopySummary={(txt) => handleCopyText(txt)}
+          />
+        ),
+      };
+    }
+
+    // ------------------------------------------------------------------------
     // #43 ASCII & UNICODE CHARACTER INSPECTOR
     // ------------------------------------------------------------------------
     if (id === 'extra-43-unicode-inspector') {
@@ -6076,7 +6178,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   Weight Lifted
                 </label>
                 <input
-                  type="number"
+                  type="number" inputMode="decimal"
                   min={1}
                   value={toolState.weight}
                   onChange={(e) => updateState({ weight: parseNumInput(e.target.value) })}
@@ -6088,7 +6190,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   Repetitions
                 </label>
                 <input
-                  type="number"
+                  type="number" inputMode="decimal"
                   min={1}
                   max={100}
                   value={toolState.reps}

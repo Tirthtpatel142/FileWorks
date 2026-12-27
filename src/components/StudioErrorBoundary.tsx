@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw, RotateCcw } from 'lucide-react';
+import { isChunkLoadError, recoverFromStaleChunkOnce } from '../utils/resilientLazy';
 
 interface StudioErrorBoundaryProps {
   children: React.ReactNode;
@@ -32,7 +33,13 @@ export class StudioErrorBoundary extends React.Component<
     }
   }
 
-  handleRetry = () => {
+  handleRetry = async () => {
+    if (this.state.errorMessage && isChunkLoadError(this.state.errorMessage)) {
+      const reloaded = await recoverFromStaleChunkOnce();
+      if (reloaded) return;
+      window.location.reload();
+      return;
+    }
     this.setState({ hasError: false, errorMessage: null });
   };
 
@@ -57,8 +64,10 @@ export class StudioErrorBoundary extends React.Component<
                   : 'Tool Workbench Recovery'}
               </div>
               <p className="mt-1 opacity-90">
-                {this.state.errorMessage ||
-                  'The active file or parameter state encountered an unexpected format issue.'}
+                {this.state.errorMessage && isChunkLoadError(this.state.errorMessage)
+                  ? 'A newer FileWorks release was deployed. Tap Retry to clear stale cache and load the latest module.'
+                  : this.state.errorMessage ||
+                    'The active file or parameter state encountered an unexpected format issue.'}
               </p>
             </div>
           </div>

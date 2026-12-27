@@ -2094,7 +2094,7 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                         <button
                           type="button"
                           onClick={() => {
-                            const fileName = `forma_${t60CodeType}_${t60Size}px.png`;
+                            const fileName = `fileworks_${t60CodeType}_${t60Size}px.png`;
                             const bytes = dataUrlToUint8Array(t60GeneratedPngUrl);
                             downloadBlobBytes(fileName, 'image/png', bytes);
                             onRecordCompletedOutput({
@@ -2114,7 +2114,7 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                         <button
                           type="button"
                           onClick={() => {
-                            const fileName = `forma_${t60CodeType}_${t60Size}px.svg`;
+                            const fileName = `fileworks_${t60CodeType}_${t60Size}px.svg`;
                             downloadTextFile(fileName, t60GeneratedSvgText, 'image/svg+xml;charset=utf-8');
                             onNotify(`Downloaded ${fileName}`, 'success');
                           }}

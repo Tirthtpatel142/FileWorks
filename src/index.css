@@ -876,7 +876,7 @@ body,
 }
 
 .radial-bloom-ring {
-  animation: radial-ring-pulse 860ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: radial-ring-pulse 540ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1072,10 +1072,40 @@ button:active .elastic-switch-thumb {
     overflow-x: hidden !important;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
-    padding-bottom: calc(4.5rem + var(--safe-bottom)) !important;
+    padding-bottom: calc(4.75rem + var(--safe-bottom)) !important;
   }
 
-  .workbench-split-top,
+  .workbench-step-pills {
+    order: 0 !important;
+  }
+
+  .workbench-split-top {
+    order: 1 !important;
+    display: block !important;
+    max-height: none !important;
+    overflow: visible !important;
+    flex-shrink: 0 !important;
+  }
+
+  .workbench-split-preview {
+    order: 2 !important;
+    display: block !important;
+    max-height: none !important;
+    overflow: visible !important;
+    flex-shrink: 0 !important;
+  }
+
+  .workbench-split-inspector {
+    order: 3 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    max-height: none !important;
+    overflow: visible !important;
+    flex-shrink: 0 !important;
+    margin-left: 0.75rem !important;
+    margin-right: 0.75rem !important;
+  }
+
   .workbench-split-pane {
     max-height: none !important;
     overflow: visible !important;
@@ -1150,7 +1180,7 @@ button:active .elastic-switch-thumb {
 }
 
 .icon-arrow-diag {
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
 
@@ -1167,7 +1197,7 @@ button:active .elastic-switch-thumb {
 @keyframes bentoCardEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 8px, 0) scale(0.99);
+    transform: translate3d(0, 6px, 0) scale(0.992);
   }
   to {
     opacity: 1;
@@ -1176,8 +1206,8 @@ button:active .elastic-switch-thumb {
 }
 
 .bento-stagger-enter {
-  animation: bentoCardEnter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  animation-delay: calc(var(--stagger-idx, 0) * 24ms);
+  animation: bentoCardEnter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--stagger-idx, 0) * 14ms);
 }
 
 @keyframes cleanOrbBreathe {
@@ -1219,22 +1249,22 @@ button:active .elastic-switch-thumb {
 }
 
 .clean-orb-breathe {
-  animation: cleanOrbBreathe 3.6s ease-in-out infinite;
+  animation: cleanOrbBreathe 3.2s ease-in-out infinite;
   will-change: transform;
 }
 
 .clean-orb-ring-spin {
-  animation: cleanOrbRingSpin 14s linear infinite;
+  animation: cleanOrbRingSpin 12s linear infinite;
   will-change: transform;
 }
 
 .clean-sweep-ripple {
-  animation: cleanSweepRipple 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: cleanSweepRipple 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   will-change: transform, opacity;
 }
 
 .onboarding-hero-float {
-  animation: onboardingFloat 4.2s ease-in-out infinite;
+  animation: onboardingFloat 3.6s ease-in-out infinite;
   will-change: transform;
 }
 

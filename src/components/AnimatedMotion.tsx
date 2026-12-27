@@ -1971,7 +1971,7 @@ export const LogoRadialRevealOverlay: React.FC<{
           { transform: 'translate3d(0px, 0px, 0) scale(1.14)', opacity: 0 },
           { transform: 'translate3d(0px, 0px, 0) scale(1.06)', opacity: 1 },
         ],
-        { duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
+        { duration: 140, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
       );
       return () => splashAnim.cancel();
     }
@@ -1997,14 +1997,14 @@ export const LogoRadialRevealOverlay: React.FC<{
         },
       ],
       {
-        duration: 660,
+        duration: 520,
         easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
         fill: 'forwards',
       }
     );
 
     anim.onfinish = handleDone;
-    const safetyTimer = window.setTimeout(handleDone, 740);
+    const safetyTimer = window.setTimeout(handleDone, 600);
     return () => {
       window.clearTimeout(safetyTimer);
       anim.cancel();

@@ -36,7 +36,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           VITE_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: bunx vite build --base=./
+        run: bunx vite build --base="/${{ github.event.repository.name }}/"
 
       - name: Prepare GitHub Pages output
         run: |

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, memo, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useMemo, memo, useCallback, Suspense } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { PDFDocument } from 'pdf-lib';
 import JSZip from 'jszip';
@@ -110,7 +110,10 @@ import {
   ImageExecutionResult,
   AdditionalImageInput,
 } from './utils/imageWorkerEngine';
-import type { CommandPaletteAction } from './components/CommandSearchModal';
+import { CommandSearchModal, type CommandPaletteAction } from './components/CommandSearchModal';
+import { ExtraToolsWorkbench } from './components/ExtraToolsWorkbench';
+import { PdfjsCanvasViewer, type PdfDrawStroke } from './components/PdfjsCanvasViewer';
+import { LiveImageInteractiveStage } from './components/LiveImageInteractiveStage';
 import type {
   AuditLogEntry,
   ImportedHistoryItem,
@@ -118,22 +121,17 @@ import type {
   PipelineStepInstance,
   PipelineInputFile,
 } from './components/PipelinesAndSystemView';
+import { lazyWithRetry } from './utils/resilientLazy';
 
-const CommandSearchModal = lazy(() =>
-  import('./components/CommandSearchModal').then((m) => ({ default: m.CommandSearchModal }))
-);
-const ExtraToolsWorkbench = lazy(() =>
-  import('./components/ExtraToolsWorkbench').then((m) => ({ default: m.ExtraToolsWorkbench }))
-);
-const ImageDataArtCodesWorkbench = lazy(() =>
+const ImageDataArtCodesWorkbench = lazyWithRetry(() =>
   import('./components/ImageDataArtCodesWorkbench').then((m) => ({
     default: m.ImageDataArtCodesWorkbench,
   }))
 );
-const PipelinesBuilderView = lazy(() =>
+const PipelinesBuilderView = lazyWithRetry(() =>
   import('./components/PipelinesAndSystemView').then((m) => ({ default: m.PipelinesBuilderView }))
 );
-const SystemAndLogsView = lazy(() =>
+const SystemAndLogsView = lazyWithRetry(() =>
   import('./components/PipelinesAndSystemView').then((m) => ({ default: m.SystemAndLogsView }))
 );
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -465,6 +463,80 @@ const SidebarToolRow = memo<{
   );
 });
 
+const INTERACTIVE_IMAGE_STAGE_TOOL_IDS = new Set([
+  'img-3-crop',
+  'img-21-manual-bg-eraser',
+  'img-22-spot-heal',
+  'img-36-draw-markup',
+  'img-39-color-picker',
+  'img-42-compare-slider',
+]);
+
+const LIVE_VISUAL_TOOL_IDS = new Set([
+  'img-3-crop',
+  'img-5-rotate-flip',
+  'img-6-round-corners',
+  'img-21-manual-bg-eraser',
+  'img-22-spot-heal',
+  'img-32-watermark',
+  'img-36-draw-markup',
+  'img-39-color-picker',
+  'img-42-compare-slider',
+  'img-43-screenshot-frame',
+  'img-45-blur-tools',
+  'img-46-pixelation',
+  'img-47-artistic',
+  'img-48-color-correction',
+  'img-52-duotone-studio',
+  'pdf-2-split',
+  'pdf-3-reorder',
+  'pdf-4-remove-pages',
+  'pdf-6-rotate',
+  'pdf-7-crop',
+  'pdf-8-extract-pages',
+  'pdf-34-add-watermark',
+  'pdf-40-gui-editor',
+  'pdf-42-add-image',
+  'pdf-44-draw',
+]);
+
+function shouldShowToolParam(
+  toolId: string,
+  paramKey: string,
+  toolParams: Record<string, any>
+): boolean {
+  if (toolId === 'pdf-2-split') {
+    const mode = String(toolParams.splitMode || 'every-page');
+    if (paramKey === 'chunkSize') return mode === 'chunks';
+    if (paramKey === 'pageRange') return mode === 'range';
+  }
+  if (toolId === 'pdf-5-nup') {
+    if (paramKey === 'customCols' || paramKey === 'customRows') {
+      return String(toolParams.pagesPerSheet || '2') === 'custom';
+    }
+  }
+  if (toolId === 'pdf-6-rotate') {
+    if (paramKey === 'customAngle') return String(toolParams.angle || '90') === 'custom';
+    if (paramKey === 'customPageRange') return String(toolParams.targetPages || 'all') === 'custom';
+  }
+  if (toolId === 'pdf-16-to-image') {
+    if (paramKey === 'customDpi') return String(toolParams.dpi || '150') === 'custom';
+  }
+  if (toolId === 'img-3-crop' || toolId === 'img-4-batch-crop') {
+    if (paramKey === 'customWidth' || paramKey === 'customHeight') {
+      const fallbackRatio = toolId === 'img-3-crop' ? 'free' : '1:1';
+      return String(toolParams.aspectRatio || fallbackRatio) === 'custom';
+    }
+  }
+  if (toolId === 'img-5-rotate-flip') {
+    if (paramKey === 'customAngle') return String(toolParams.rotation || '90') === 'custom';
+  }
+  if (toolId === 'img-59-lsb-steganography') {
+    if (paramKey === 'secretMessage') return String(toolParams.stegoMode || 'hide') === 'hide';
+  }
+  return true;
+}
+
 export default function App() {
   return (
     <AuthProvider>
@@ -619,7 +691,7 @@ function FileWorksWorkspace() {
         });
       });
     }, holdMs);
-    const t2 = window.setTimeout(() => finishRadialReveal(), holdMs + 760);
+    const t2 = window.setTimeout(() => finishRadialReveal(), holdMs + 560);
     revealTimersRef.current = [t1, t2];
   };
 
@@ -638,7 +710,7 @@ function FileWorksWorkspace() {
   useEffect(() => {
     if (authLoading || initialRevealPlayedRef.current) return;
     initialRevealPlayedRef.current = true;
-    measureAndTriggerRadialReveal(360);
+    measureAndTriggerRadialReveal(220);
   }, [authLoading]);
 
   useEffect(() => {
@@ -1684,7 +1756,7 @@ function FileWorksWorkspace() {
     const blob = new Blob([bytes as unknown as BlobPart], { type: 'application/pdf' });
     const blobUrl = URL.createObjectURL(blob);
     setPdfModalZoom(100);
-    setPdfModalTab('sheets');
+    setPdfModalTab('native');
     setPdfViewerModal({
       fileName,
       bytes,
@@ -4194,7 +4266,7 @@ function FileWorksWorkspace() {
               : `circle(${revealAnchor.radiusPx}px at ${revealAnchor.x}px ${revealAnchor.y}px)`,
           transition:
             revealStage === 'flying'
-              ? 'clip-path 820ms cubic-bezier(0.22, 1, 0.36, 1)'
+              ? 'clip-path 520ms cubic-bezier(0.22, 1, 0.36, 1)'
               : 'none',
         };
 
@@ -4937,7 +5009,7 @@ function FileWorksWorkspace() {
                     </div>
 
                     <div className="flex-1 w-full independent-scroll flex flex-col items-center gap-1.5 px-1.5 py-1 no-scrollbar">
-                      {filteredTools.slice(0, 36).map((tool) => {
+                      {filteredTools.map((tool) => {
                         const isSelected = activeTool.id === tool.id && viewMode === 'workbench';
                         const railPillClass =
                           activeSection === 'pdf'
@@ -5241,7 +5313,7 @@ function FileWorksWorkspace() {
                 >
                 {/* Unified 3-Step Flow Stepper (1. Settings -> 2. Preview -> 3. Output) across Mobile, Tablet & Desktop */}
                 <div
-                  className="order-0 mx-3 mt-2 md:mx-4 md:mt-2 md:col-span-2 shrink-0"
+                  className="workbench-step-pills order-0 mx-3 mt-2 md:mx-4 md:mt-2 md:col-span-2 shrink-0"
                   data-testid="in-tool-view-tabs"
                 >
                   <div className="flex items-center p-1 rounded-full glass-well border border-slate-200/70 dark:border-slate-800/80 gap-1 max-w-md md:max-w-lg">
@@ -5921,12 +5993,12 @@ function FileWorksWorkspace() {
                   </div>
                 </div>
 
-                {/* Right Pane (Tablet & Desktop Col 2 Row 2-3, Mobile Order 2): Contextual Parameter Inspector */}
+                {/* Right Pane (Tablet & Desktop Col 2 Row 2-3, Mobile Order 3): Contextual Parameter Inspector */}
                 <aside
                   aria-label="Tool parameter inspector"
                   className={`${
                     inToolViewTab !== 'settings' ? 'hidden md:flex' : 'flex'
-                  } workbench-split-pane order-2 md:order-none md:col-start-2 md:row-start-2 md:row-span-2 mx-3 mb-3 md:my-2.5 md:mr-3 md:ml-0 md:min-h-0 md:overflow-hidden rounded-2xl glass-panel border p-3.5 sm:p-4 flex-col justify-between gap-3 min-w-0 shrink-0 ${
+                  } workbench-split-pane workbench-split-inspector order-3 md:order-none md:col-start-2 md:row-start-2 md:row-span-2 mx-3 mb-3 md:my-2.5 md:mr-3 md:ml-0 md:min-h-0 md:overflow-hidden rounded-2xl glass-panel border p-3.5 sm:p-4 pb-20 md:pb-4 flex-col gap-4 min-w-0 shrink-0 ${
                     inToolViewTab === 'settings'
                       ? activeSection === 'pdf'
                         ? 'md:ring-1 md:ring-blue-500/30'
@@ -6047,19 +6119,53 @@ function FileWorksWorkspace() {
                               },
                             ].map((chip) => {
                               const targetKey =
-                                activeTool.params.find(
-                                  (p) =>
-                                    p.key.toLowerCase().includes('page') ||
-                                    p.key.toLowerCase().includes('range')
-                                )?.key || activeTool.params[0]?.key;
+                                activeTool.id === 'pdf-6-rotate'
+                                  ? 'customPageRange'
+                                  : activeTool.id === 'pdf-2-split'
+                                    ? 'pageRange'
+                                    : activeTool.params.find(
+                                        (p) =>
+                                          p.key.toLowerCase().includes('page') ||
+                                          p.key.toLowerCase().includes('range')
+                                      )?.key || activeTool.params[0]?.key;
                               const isChipActive =
-                                Boolean(targetKey) && String(toolParams[targetKey!] || '') === chip.val;
+                                activeTool.id === 'pdf-6-rotate'
+                                  ? chip.label === 'All Pages'
+                                    ? String(toolParams.targetPages || 'all') === 'all'
+                                    : chip.val === 'odd' || chip.val === 'even'
+                                      ? String(toolParams.targetPages) === chip.val
+                                      : String(toolParams.targetPages) === 'custom' &&
+                                        String(toolParams.customPageRange || '') === chip.val
+                                  : activeTool.id === 'pdf-2-split'
+                                    ? String(toolParams.splitMode || 'every-page') === 'range' &&
+                                      String(toolParams.pageRange || '') === chip.val
+                                    : Boolean(targetKey) &&
+                                      String(toolParams[targetKey!] || '') === chip.val;
                               return (
                                 <button
                                   key={chip.label}
                                   type="button"
                                   onClick={() => {
-                                    if (targetKey) updateActiveToolParam(targetKey, chip.val);
+                                    if (!targetKey) return;
+                                    if (activeTool.id === 'pdf-6-rotate') {
+                                      if (chip.label === 'All Pages') {
+                                        updateActiveToolParamsBatch({ targetPages: 'all' });
+                                      } else if (chip.val === 'odd' || chip.val === 'even') {
+                                        updateActiveToolParamsBatch({ targetPages: chip.val });
+                                      } else {
+                                        updateActiveToolParamsBatch({
+                                          targetPages: 'custom',
+                                          customPageRange: chip.val,
+                                        });
+                                      }
+                                    } else if (activeTool.id === 'pdf-2-split') {
+                                      updateActiveToolParamsBatch({
+                                        splitMode: 'range',
+                                        pageRange: chip.val,
+                                      });
+                                    } else {
+                                      updateActiveToolParam(targetKey, chip.val);
+                                    }
                                   }}
                                   className={`relative isolate px-2.5 py-1 text-[11px] font-mono rounded-full border transition-colors z-10 ${
                                     isChipActive
@@ -6092,30 +6198,60 @@ function FileWorksWorkspace() {
                                 }).map((_, idx) => {
                                   const pNum = String(idx + 1);
                                   const targetKey =
-                                    activeTool.params.find(
-                                      (p) =>
-                                        p.key.toLowerCase().includes('page') ||
-                                        p.key.toLowerCase().includes('range')
-                                    )?.key || activeTool.params[0]?.key;
+                                    activeTool.id === 'pdf-6-rotate'
+                                      ? 'customPageRange'
+                                      : activeTool.id === 'pdf-2-split'
+                                        ? 'pageRange'
+                                        : activeTool.params.find(
+                                            (p) =>
+                                              p.key.toLowerCase().includes('page') ||
+                                              p.key.toLowerCase().includes('range')
+                                          )?.key || activeTool.params[0]?.key;
+                                  const isCustomMode =
+                                    (activeTool.id !== 'pdf-6-rotate' ||
+                                      String(toolParams.targetPages || 'all') === 'custom') &&
+                                    (activeTool.id !== 'pdf-2-split' ||
+                                      String(toolParams.splitMode || 'every-page') === 'range');
                                   const curRaw = String((targetKey && toolParams[targetKey]) || '');
                                   const tokens = curRaw
                                     .split(',')
                                     .map((s) => s.trim())
                                     .filter(Boolean);
-                                  const isSelectedPage = tokens.includes(pNum);
+                                  const isSelectedPage = isCustomMode && tokens.includes(pNum);
                                   return (
                                     <button
                                       key={pNum}
                                       type="button"
                                       onClick={() => {
                                         if (!targetKey) return;
+                                        const seedTokens = isCustomMode ? tokens : [];
                                         const nextTokens = isSelectedPage
-                                          ? tokens.filter((t) => t !== pNum)
-                                          : [...tokens.filter((t) => !t.includes('-') && t !== 'odd' && t !== 'even'), pNum];
-                                        updateActiveToolParam(
-                                          targetKey,
-                                          nextTokens.length > 0 ? nextTokens.join(', ') : '1'
-                                        );
+                                          ? seedTokens.filter((t) => t !== pNum)
+                                          : [
+                                              ...seedTokens.filter(
+                                                (t) =>
+                                                  !t.includes('-') &&
+                                                  t !== 'odd' &&
+                                                  t !== 'even' &&
+                                                  t !== 'all'
+                                              ),
+                                              pNum,
+                                            ];
+                                        const nextValue =
+                                          nextTokens.length > 0 ? nextTokens.join(', ') : '1';
+                                        if (activeTool.id === 'pdf-6-rotate') {
+                                          updateActiveToolParamsBatch({
+                                            targetPages: 'custom',
+                                            customPageRange: nextValue,
+                                          });
+                                        } else if (activeTool.id === 'pdf-2-split') {
+                                          updateActiveToolParamsBatch({
+                                            splitMode: 'range',
+                                            pageRange: nextValue,
+                                          });
+                                        } else {
+                                          updateActiveToolParam(targetKey, nextValue);
+                                        }
                                       }}
                                       className={`px-2 py-0.5 text-[10px] font-mono rounded-full border transition-all ${
                                         isSelectedPage
@@ -6143,28 +6279,53 @@ function FileWorksWorkspace() {
                             Quick Aspect Ratio &amp; Resolution Presets:
                           </div>
                           <div className="flex flex-wrap gap-1.5">
-                            {[
-                              { label: '1:1 Square', w: 1080, h: 1080, ratio: '1:1' },
-                              { label: '16:9 HD', w: 1920, h: 1080, ratio: '16:9' },
-                              { label: '4:5 Portrait', w: 1080, h: 1350, ratio: '4:5' },
-                              { label: '9:16 Story', w: 1080, h: 1920, ratio: '9:16' },
-                              { label: 'Passport', w: 600, h: 600, ratio: '1:1' },
-                              { label: '4K UHD', w: 3840, h: 2160, ratio: '16:9' },
-                            ].map((preset) => {
+                            {(activeTool.id === 'img-1-single-resize'
+                              ? [
+                                  { label: '1:1 Square', w: 1080, h: 1080, ratio: '1:1' },
+                                  { label: '16:9 HD', w: 1920, h: 1080, ratio: '16:9' },
+                                  { label: '4:5 Portrait', w: 1080, h: 1350, ratio: '4:5' },
+                                  { label: '9:16 Story', w: 1080, h: 1920, ratio: '9:16' },
+                                  { label: 'Passport', w: 600, h: 600, ratio: '1:1' },
+                                  { label: '4K UHD', w: 3840, h: 2160, ratio: '16:9' },
+                                ]
+                              : [
+                                  ...(activeTool.id === 'img-3-crop'
+                                    ? [{ label: 'Freeform', w: 0, h: 0, ratio: 'free' }]
+                                    : []),
+                                  { label: 'Original', w: 0, h: 0, ratio: 'original' },
+                                  { label: '1:1 Square', w: 1080, h: 1080, ratio: '1:1' },
+                                  { label: '16:9 HD', w: 1920, h: 1080, ratio: '16:9' },
+                                  { label: '4:5 Portrait', w: 1080, h: 1350, ratio: '4:5' },
+                                  { label: '9:16 Story', w: 1080, h: 1920, ratio: '9:16' },
+                                ]
+                            ).map((preset) => {
                               const isPresetActive =
-                                Number(toolParams.width) === preset.w &&
-                                Number(toolParams.height) === preset.h &&
-                                (!toolParams.aspectRatio || String(toolParams.aspectRatio) === preset.ratio);
+                                activeTool.id === 'img-1-single-resize'
+                                  ? Number(toolParams.width) === preset.w &&
+                                    Number(toolParams.height) === preset.h
+                                  : String(
+                                      toolParams.aspectRatio ||
+                                        (activeTool.id === 'img-3-crop' ? 'free' : '1:1')
+                                    ) === preset.ratio;
                               return (
                                 <button
                                   key={preset.label}
                                   type="button"
                                   onClick={() => {
-                                    updateActiveToolParamsBatch({
-                                      width: preset.w,
-                                      height: preset.h,
-                                      aspectRatio: preset.ratio,
-                                    });
+                                    if (activeTool.id === 'img-1-single-resize') {
+                                      updateActiveToolParamsBatch({
+                                        width: preset.w,
+                                        height: preset.h,
+                                      });
+                                    } else {
+                                      updateActiveToolParamsBatch({
+                                        aspectRatio: preset.ratio,
+                                        ...(preset.w > 0
+                                          ? { customWidth: preset.w, customHeight: preset.h }
+                                          : {}),
+                                        cropBox: undefined,
+                                      });
+                                    }
                                   }}
                                   className={`relative isolate px-2.5 py-1 text-[11px] font-mono rounded-full border transition-colors z-10 ${
                                     isPresetActive
@@ -6310,7 +6471,9 @@ function FileWorksWorkspace() {
                       transition={{ duration: 0.18 }}
                       className="space-y-4"
                     >
-                      {activeTool.params.map((param) => {
+                      {activeTool.params
+                        .filter((param) => shouldShowToolParam(activeTool.id, param.key, toolParams))
+                        .map((param) => {
                         const val = toolParams[param.key] ?? param.defaultValue;
                         const inputId = `param-${activeTool.id}-${param.key}`;
                         return (
@@ -6444,13 +6607,13 @@ function FileWorksWorkspace() {
                             104 Cipher Cascade Profiles (Click to load):
                           </div>
                           <div className="max-h-28 overflow-y-auto glass-well rounded-xl p-1.5 space-y-1">
-                            {ENCRYPTION_104_PROFILES.slice(0, 24).map((prof, idx) => (
+                            {ENCRYPTION_104_PROFILES.slice(0, 24).map((prof) => (
                               <button
                                 key={prof}
                                 type="button"
-                                onClick={() => updateActiveToolParam('cipherProfile', idx + 1)}
+                                onClick={() => updateActiveToolParam('cipherProfile', prof)}
                                 className={`w-full text-left px-2 py-1 rounded-lg text-[11px] font-mono truncate transition-colors ${
-                                  Number(toolParams.cipherProfile) === idx + 1
+                                  String(toolParams.cipherProfile) === prof
                                     ? 'bg-indigo-600 text-white'
                                     : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800'
                                 }`}
@@ -6539,18 +6702,20 @@ function FileWorksWorkspace() {
                   </div>
                 </aside>
 
-                {/* Bottom Center Block (Tablet & Desktop Col 1 Row 3, Mobile Order 3): Preview Stage & Output Banner */}
+                {/* Bottom Center Block (Tablet & Desktop Col 1 Row 3, Mobile Order 2): Preview Stage & Output Banner */}
                 <div
                   onScroll={handlePaneScroll}
                   className={`${
-                    inToolViewTab === 'settings' ? 'hidden md:block' : ''
-                  } workbench-split-pane order-3 md:col-start-1 md:row-start-3 md:h-full md:independent-scroll px-3 sm:px-4 pb-24 md:pb-3 mobile-scroll-clearance pt-1 sm:pt-2 space-y-3 min-w-0`}
+                    inToolViewTab === 'settings' && !LIVE_VISUAL_TOOL_IDS.has(activeTool.id)
+                      ? 'hidden md:block'
+                      : ''
+                  } workbench-split-pane workbench-split-preview order-2 md:order-none md:col-start-1 md:row-start-3 md:h-full md:independent-scroll px-3 sm:px-4 pb-6 md:pb-3 pt-1 sm:pt-2 space-y-3 min-w-0`}
                 >
                   <motion.div
                     key={`stage-${inToolViewTab}`}
-                    initial={{ opacity: 0, x: tabSlideDir * 18 }}
+                    initial={{ opacity: 0, x: tabSlideDir * 14 }}
                     animate={{ opacity: 1, x: 0 }}
-                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                    transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                     className={`min-h-[250px] sm:min-h-[280px] bg-checkerboard glass-card glass-specular rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between relative overflow-hidden transition-shadow ${
                       inToolViewTab === 'preview' || inToolViewTab === 'output'
                         ? activeSection === 'pdf'
@@ -6576,216 +6741,263 @@ function FileWorksWorkspace() {
                     {isStageTransitioning ? (
                       <StageSkeletonLoader title={`Loading #${activeTool.number} ${activeTool.name}...`} />
                     ) : activeSection === 'pdf' ? (
-                      <div className="space-y-3 flex-1 flex flex-col min-w-0">
-                        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 glass-well rounded-xl text-xs text-slate-500 dark:text-slate-400">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${
-                                stagePdfResult
-                                  ? 'bg-emerald-500'
-                                  : toolActiveFile
-                                  ? 'bg-blue-500'
-                                  : 'bg-slate-400 dark:bg-slate-500'
-                              }`}
-                            />
-                            <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
-                              {stagePdfResult && stagePdfResult.mimeType === 'application/pdf'
-                                ? `${inToolViewTab === 'preview' ? 'Preview' : 'Output'} — ${stagePdfResult.fileName} (${stagePdfResult.pageCount}p · ${(stagePdfResult.outputBytes.byteLength / 1024).toFixed(1)} KB)`
-                                : toolActiveFile
-                                ? `Active — ${toolActiveFile.name} (${toolActiveFile.pageCount || 1}p · ${(toolActiveFile.sizeBytes / 1024).toFixed(1)} KB)`
-                                : isDirectPdfTool
-                                ? 'Direct Generator Stage Ready'
-                                : 'Document Preview Stage'}
-                            </span>
-                          </div>
+                      (() => {
+                        const isPdfOutputResult =
+                          Boolean(stagePdfResult) && stagePdfResult?.mimeType === 'application/pdf';
+                        const activePdfBytes = isPdfOutputResult
+                          ? stagePdfResult!.outputBytes
+                          : toolActiveFile?.pdfBytes &&
+                            new TextDecoder('latin1')
+                              .decode(toolActiveFile.pdfBytes.slice(0, 8))
+                              .startsWith('%PDF-')
+                          ? toolActiveFile.pdfBytes
+                          : null;
+                        const activePdfName = isPdfOutputResult
+                          ? stagePdfResult!.fileName
+                          : toolActiveFile?.name || 'document.pdf';
+                        const pdfStageMode: 'source' | 'converted' | 'output' = isPdfOutputResult
+                          ? isApprovedOutput
+                            ? 'output'
+                            : 'converted'
+                          : 'source';
+                        const pageSelectTools = new Set([
+                          'pdf-2-split',
+                          'pdf-4-remove-pages',
+                          'pdf-6-rotate',
+                          'pdf-8-extract-pages',
+                        ]);
+                        const selectedPagesList: number[] = (() => {
+                          if (!pageSelectTools.has(activeTool.id)) return [];
+                          const key =
+                            activeTool.id === 'pdf-4-remove-pages'
+                              ? 'pagesToRemove'
+                              : activeTool.id === 'pdf-6-rotate'
+                              ? 'customPageRange'
+                              : 'pageRange';
+                          const raw = String(toolParams[key] || '');
+                          const maxP = stagePdfResult?.pageCount || toolActiveFile?.pageCount || 24;
+                          const set = new Set<number>();
+                          for (const tok of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
+                            if (/^\d+$/.test(tok)) {
+                              const n = Number(tok);
+                              if (n >= 1 && n <= maxP) set.add(n);
+                            } else if (/^(\d+)-(\d+)$/.test(tok)) {
+                              const [, a, b] = tok.match(/^(\d+)-(\d+)$/)!;
+                              for (let k = Number(a); k <= Math.min(maxP, Number(b)); k++) set.add(k);
+                            }
+                          }
+                          return Array.from(set);
+                        })();
 
-                          <div className="flex items-center gap-2 shrink-0">
-                            {(pdfPreviewUrl ||
-                              (stagePdfResult && stagePdfResult.mimeType === 'application/pdf') ||
-                              (toolActiveFile?.pdfBytes &&
-                                new TextDecoder('latin1')
-                                  .decode(toolActiveFile.pdfBytes.slice(0, 8))
-                                  .startsWith('%PDF-'))) && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const targetBytes =
-                                    stagePdfResult?.mimeType === 'application/pdf'
-                                      ? stagePdfResult.outputBytes
-                                      : toolActiveFile?.pdfBytes;
-                                  const targetName =
-                                    stagePdfResult?.mimeType === 'application/pdf'
-                                      ? stagePdfResult.fileName
-                                      : toolActiveFile?.name || 'document.pdf';
-                                  if (targetBytes) {
-                                    openFullScreenPdfModal(
-                                      targetName,
-                                      targetBytes,
-                                      stagePdfResult?.visualMeta ||
-                                        buildPdfVisualMeta(activeTool.id, toolParams)
-                                    );
-                                  }
-                                }}
-                                className="px-2.5 py-1 text-xs font-semibold text-white btn-accent-blue rounded-xl flex items-center gap-1 group"
-                              >
-                                <Maximize2 className="w-3 h-3 icon-spring" />
-                                <span>Open PDF</span>
-                              </button>
-                            )}
-                            <span className="font-mono text-[11px] uppercase px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
-                              .{activeTool.outputExt}
-                            </span>
-                          </div>
-                        </div>
+                        const handleToggleThumbPage = (pNum: number) => {
+                          const exists = selectedPagesList.includes(pNum);
+                          const next = exists
+                            ? selectedPagesList.filter((n) => n !== pNum)
+                            : [...selectedPagesList, pNum].sort((a, b) => a - b);
+                          const rangeStr = next.length > 0 ? next.join(', ') : '1';
+                          if (activeTool.id === 'pdf-4-remove-pages') {
+                            updateActiveToolParam('pagesToRemove', rangeStr);
+                          } else if (activeTool.id === 'pdf-6-rotate') {
+                            updateActiveToolParamsBatch({
+                              targetPages: 'custom',
+                              customPageRange: rangeStr,
+                            });
+                          } else if (activeTool.id === 'pdf-2-split') {
+                            updateActiveToolParamsBatch({
+                              splitMode: 'range',
+                              pageRange: rangeStr,
+                            });
+                          } else {
+                            updateActiveToolParam('pageRange', rangeStr);
+                          }
+                        };
 
-                        {/* Live Visual PDF Sheet Preview for Geometric, Stamp, Redaction & Overlay Tools */}
-                        {(toolActiveFile || stagePdfResult) && (
-                          <div className="flex flex-col items-center gap-3 p-3 bg-slate-200/70 dark:bg-slate-900/80 rounded-xl border border-slate-300 dark:border-slate-800 max-h-[360px] overflow-y-auto">
-                            <div className="w-full flex items-center justify-between text-[11px] font-mono text-slate-600 dark:text-slate-400">
-                              <span>
-                                Live Visual Sheet Inspector ({activeTool.name})
-                              </span>
-                              <span>
-                                {stagePdfResult?.pageCount || toolActiveFile?.pageCount || 1} Page(s)
-                              </span>
-                            </div>
-                            {renderVisualPdfSheet(
-                              {
-                                pageNumber: 1,
-                                width:
-                                  Number(activeTool.id === 'pdf-6-rotate' && (Number(toolParams.angle) === 90 || Number(toolParams.angle) === 270))
-                                    ? 842
-                                    : 595,
-                                height:
-                                  Number(activeTool.id === 'pdf-6-rotate' && (Number(toolParams.angle) === 90 || Number(toolParams.angle) === 270))
-                                    ? 595
-                                    : 842,
-                                rotationDeg:
-                                  activeTool.id === 'pdf-6-rotate'
-                                    ? Number(toolParams.angle) || 90
-                                    : 0,
-                                text:
-                                  stagePdfResult?.previewText ||
-                                  toolActiveFile?.text ||
-                                  `Document: ${stagePdfResult?.fileName || toolActiveFile?.name || 'Active PDF'}`,
-                              },
-                              stagePdfResult?.visualMeta ||
-                                buildPdfVisualMeta(activeTool.id, toolParams),
-                              stagePdfResult?.pageCount || toolActiveFile?.pageCount || 1,
-                              0.82
-                            )}
-                          </div>
-                        )}
-
-                        {pdfPreviewUrl ? (
-                          <iframe
-                            src={isGuest ? `${pdfPreviewUrl}#toolbar=0&navpanes=0` : pdfPreviewUrl}
-                            title="Live PDF Document Preview"
-                            className="w-full h-[320px] sm:h-[360px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white shadow-inner"
-                          />
-                        ) : toolActiveFile?.text ? (
-                          <div className="flex-1 p-4 glass-well rounded-xl font-mono text-xs text-slate-800 dark:text-slate-200 overflow-y-auto max-h-[380px] whitespace-pre-wrap">
-                            {toolActiveFile.text}
-                          </div>
-                        ) : (
-                          <div
-                            onClick={() => {
-                              if (!isDirectPdfTool) fileInputRef.current?.click();
-                            }}
-                            className={`flex-1 flex flex-col items-center justify-center text-center p-4 sm:p-6 bg-studio-dots border border-dashed border-slate-300/80 dark:border-slate-700/80 rounded-2xl space-y-3 transition-all ${
-                              !isDirectPdfTool
-                                ? 'cursor-pointer hover:border-blue-500/60 hover:bg-blue-500/[0.03]'
-                                : ''
-                            }`}
-                          >
-                            <AnimatedCircularIcon
-                              icon={isDirectPdfTool ? Sparkles : FileText}
-                              tone="blue"
-                              size="md"
-                            />
-                            <div className="space-y-1.5 max-w-md">
-                              <h3 className="text-sm font-bold text-slate-900 dark:text-white font-display">
-                                {isDirectPdfTool
-                                  ? 'Direct Generator Stage Ready'
-                                  : 'Document Canvas Ready'}
-                              </h3>
-                              <p className="text-xs text-slate-600 dark:text-slate-400">
-                                {isDirectPdfTool
-                                  ? `Configure parameters in the inspector and click "Run ${activeTool.name}", or optionally load a source file above.`
-                                  : `Upload ${
-                                      isMultiFileTool
-                                        ? 'multiple PDF or document files'
-                                        : 'a PDF or document file'
-                                    } to preview live pages and run "${activeTool.name}".`}
-                              </p>
-                            </div>
-                            {!isDirectPdfTool && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  fileInputRef.current?.click();
-                                }}
-                                className="px-4 py-2 text-xs font-semibold text-white btn-accent-blue rounded-xl flex items-center gap-1.5 group"
-                              >
-                                <Upload className="w-3.5 h-3.5 icon-spring" />
-                                <span>{isMultiFileTool ? 'Select PDF Files' : 'Select Document'}</span>
-                              </button>
-                            )}
-                            <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono">
-                              <span className="px-2.5 py-1 rounded-full glass-well text-slate-600 dark:text-slate-300">
-                                1. Input
-                              </span>
-                              <span className="text-slate-400">→</span>
-                              <span className="px-2.5 py-1 rounded-full glass-well text-slate-600 dark:text-slate-300">
-                                2. Configure
-                              </span>
-                              <span className="text-slate-400">→</span>
-                              <span className="px-2.5 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400 uppercase font-semibold">
-                                3. .{activeTool.outputExt}
-                              </span>
-                            </div>
-                          </div>
-                        )}
-
-                        {(stagePdfResult?.previewText || toolActiveFile?.text) && (
-                          <div className="p-3.5 bg-slate-900 text-slate-100 rounded-lg font-mono text-xs max-h-40 overflow-y-auto whitespace-pre-wrap border border-slate-800">
-                            <div className="flex items-center justify-between gap-2 mb-1.5">
-                              <div className="text-[10px] uppercase tracking-wider text-blue-400">
-                                {stagePdfResult?.previewText
-                                  ? `Tool Execution Output / Extracted Stream (${stagePdfResult.fileName})`
-                                  : `Extracted Document Text Preview (${toolActiveFile?.name})`}
+                        return (
+                          <div className="space-y-3 flex-1 flex flex-col min-w-0">
+                            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 glass-well rounded-xl text-xs text-slate-500 dark:text-slate-400">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    stagePdfResult
+                                      ? 'bg-emerald-500'
+                                      : toolActiveFile
+                                      ? 'bg-blue-500'
+                                      : 'bg-slate-400 dark:bg-slate-500'
+                                  }`}
+                                />
+                                <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                                  {stagePdfResult
+                                    ? `${
+                                        isApprovedOutput ? 'Processed Output' : 'Converted Preview'
+                                      } — ${stagePdfResult.fileName} (${stagePdfResult.pageCount}p · ${(
+                                        stagePdfResult.outputBytes.byteLength / 1024
+                                      ).toFixed(1)} KB)`
+                                    : toolActiveFile
+                                    ? `Source File — ${toolActiveFile.name} (${
+                                        toolActiveFile.pageCount || 1
+                                      }p · ${(toolActiveFile.sizeBytes / 1024).toFixed(1)} KB)`
+                                    : isDirectPdfTool
+                                    ? 'Direct Generator Stage Ready'
+                                    : 'Document Preview Stage'}
+                                </span>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (!requireAuthForAction('copy extracted document text')) return;
-                                  const txt = stagePdfResult?.previewText || toolActiveFile?.text || '';
-                                  if (txt) {
-                                    void copyTextToClipboard(txt);
-                                    setCopiedActionBadge('copy-text');
-                                    setTimeout(() => setCopiedActionBadge((cur) => (cur === 'copy-text' ? null : cur)), 1600);
-                                    pushToast('Copied extracted text to clipboard', 'success');
-                                  }
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {LIVE_VISUAL_TOOL_IDS.has(activeTool.id) && (
+                                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-mono font-semibold">
+                                    Live Stage
+                                  </span>
+                                )}
+                                <span className="font-mono text-[11px] uppercase px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
+                                  .{activeTool.outputExt}
+                                </span>
+                              </div>
+                            </div>
+
+                            {activePdfBytes ? (
+                              <PdfjsCanvasViewer
+                                pdfBytes={activePdfBytes}
+                                fileName={activePdfName}
+                                visualMeta={
+                                  stagePdfResult?.visualMeta || buildPdfVisualMeta(activeTool.id, toolParams)
+                                }
+                                stageBadge={pdfStageMode}
+                                extractedText={stagePdfResult?.previewText || toolActiveFile?.text || ''}
+                                showExtractedTextOption={Boolean(
+                                  stagePdfResult?.previewText || toolActiveFile?.text
+                                )}
+                                showThumbnailStrip={
+                                  pageSelectTools.has(activeTool.id) ||
+                                  (stagePdfResult?.pageCount || toolActiveFile?.pageCount || 1) > 1
+                                }
+                                selectedPages={selectedPagesList}
+                                onTogglePageSelect={
+                                  pageSelectTools.has(activeTool.id) ? handleToggleThumbPage : undefined
+                                }
+                                interactiveMode={
+                                  activeTool.id === 'pdf-40-gui-editor' && !isApprovedOutput
+                                    ? 'gui-place'
+                                    : activeTool.id === 'pdf-44-draw' && !isApprovedOutput
+                                    ? 'draw'
+                                    : 'none'
+                                }
+                                drawColor={String(toolParams.strokeColor || '#FACC15')}
+                                drawWidth={Number(toolParams.strokeWidth ?? 12)}
+                                drawShapeMode={String(toolParams.toolMode || 'highlighter')}
+                                drawStrokes={(toolParams.drawStrokes as PdfDrawStroke[]) || []}
+                                onAddDrawStroke={(stroke) => {
+                                  const prev = Array.isArray(toolParams.drawStrokes)
+                                    ? toolParams.drawStrokes
+                                    : [];
+                                  updateActiveToolParam('drawStrokes', [...prev, stroke]);
                                 }}
-                                className={`px-2.5 py-1 text-[10px] font-mono rounded-full flex items-center gap-1 shrink-0 transition-all ${
-                                  copiedActionBadge === 'copy-text'
-                                    ? 'liquid-glass-pill-emerald liquid-bubble-pop font-bold'
-                                    : 'bg-slate-800 hover:bg-blue-600 text-slate-200'
+                                onUndoDrawStroke={() => {
+                                  const prev = Array.isArray(toolParams.drawStrokes)
+                                    ? toolParams.drawStrokes
+                                    : [];
+                                  updateActiveToolParam('drawStrokes', prev.slice(0, -1));
+                                }}
+                                onClearDrawStrokes={() => updateActiveToolParam('drawStrokes', [])}
+                                onGuiPlaceCoords={(pageNumber, xPt, yPt) => {
+                                  updateActiveToolParamsBatch({
+                                    targetPage: pageNumber,
+                                    xCoord: xPt,
+                                    yCoord: yPt,
+                                  });
+                                  pushToast(
+                                    `Target callout anchor moved to Page ${pageNumber} (${xPt}, ${yPt})`,
+                                    'info'
+                                  );
+                                }}
+                                onOpenFullscreen={() =>
+                                  openFullScreenPdfModal(
+                                    activePdfName,
+                                    activePdfBytes,
+                                    stagePdfResult?.visualMeta ||
+                                      buildPdfVisualMeta(activeTool.id, toolParams)
+                                  )
+                                }
+                                onCopyText={(txt) => {
+                                  if (!requireAuthForAction('copy extracted document text')) return;
+                                  void copyTextToClipboard(txt);
+                                  setCopiedActionBadge('copy-text');
+                                  setTimeout(
+                                    () =>
+                                      setCopiedActionBadge((cur) =>
+                                        cur === 'copy-text' ? null : cur
+                                      ),
+                                    1600
+                                  );
+                                  pushToast('Copied extracted text to clipboard', 'success');
+                                }}
+                                copiedText={copiedActionBadge === 'copy-text'}
+                              />
+                            ) : stagePdfResult?.previewText || toolActiveFile?.text ? (
+                              <div className="flex-1 p-3.5 glass-well rounded-xl font-mono text-xs text-slate-800 dark:text-slate-200 overflow-y-auto max-h-[380px] whitespace-pre-wrap">
+                                {stagePdfResult?.previewText || toolActiveFile?.text}
+                              </div>
+                            ) : (
+                              <div
+                                onClick={() => {
+                                  if (!isDirectPdfTool) fileInputRef.current?.click();
+                                }}
+                                className={`flex-1 flex flex-col items-center justify-center text-center p-4 sm:p-6 bg-studio-dots border border-dashed border-slate-300/80 dark:border-slate-700/80 rounded-2xl space-y-3 transition-all ${
+                                  !isDirectPdfTool
+                                    ? 'cursor-pointer hover:border-blue-500/60 hover:bg-blue-500/[0.03]'
+                                    : ''
                                 }`}
                               >
-                                {copiedActionBadge === 'copy-text' ? (
-                                  <Check className="w-3 h-3" />
-                                ) : (
-                                  <Copy className="w-3 h-3" />
+                                <AnimatedCircularIcon
+                                  icon={isDirectPdfTool ? Sparkles : FileText}
+                                  tone="blue"
+                                  size="md"
+                                />
+                                <div className="space-y-1.5 max-w-md">
+                                  <h3 className="text-sm font-bold text-slate-900 dark:text-white font-display">
+                                    {isDirectPdfTool
+                                      ? 'Direct Generator Stage Ready'
+                                      : 'Document Canvas Ready'}
+                                  </h3>
+                                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                                    {isDirectPdfTool
+                                      ? `Configure parameters in the inspector and click "Preview ${activeTool.name}", or optionally load a source file above.`
+                                      : `Upload ${
+                                          isMultiFileTool
+                                            ? 'multiple PDF or document files'
+                                            : 'a PDF or document file'
+                                        } to inspect live rendered pages and run "${activeTool.name}".`}
+                                  </p>
+                                </div>
+                                {!isDirectPdfTool && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      fileInputRef.current?.click();
+                                    }}
+                                    className="px-4 py-2 text-xs font-semibold text-white btn-accent-blue rounded-xl flex items-center gap-1.5 group"
+                                  >
+                                    <Upload className="w-3.5 h-3.5 icon-spring" />
+                                    <span>{isMultiFileTool ? 'Select PDF Files' : 'Select Document'}</span>
+                                  </button>
                                 )}
-                                <span>{copiedActionBadge === 'copy-text' ? 'Copied' : 'Copy Text'}</span>
-                              </button>
-                            </div>
-                            {stagePdfResult?.previewText || toolActiveFile?.text}
+                                <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-mono">
+                                  <span className="px-2.5 py-1 rounded-full glass-well text-slate-600 dark:text-slate-300">
+                                    1. Input
+                                  </span>
+                                  <span className="text-slate-400">→</span>
+                                  <span className="px-2.5 py-1 rounded-full glass-well text-slate-600 dark:text-slate-300">
+                                    2. Configure
+                                  </span>
+                                  <span className="text-slate-400">→</span>
+                                  <span className="px-2.5 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400 uppercase font-semibold">
+                                    3. .{activeTool.outputExt}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
+                        );
+                      })()
                     ) : (
                       /* Image Studio Interactive HTML5 Canvas + Floating Liquid Glass Editing Toolbar */
                       <div className="flex-1 flex flex-col items-center justify-start gap-3 min-w-0">
@@ -6931,7 +7143,27 @@ function FileWorksWorkspace() {
                           </div>
                         </div>
 
-                        {stageImageResult ? (
+                        {INTERACTIVE_IMAGE_STAGE_TOOL_IDS.has(activeTool.id) &&
+                        toolActiveFile?.canRenderAsImg &&
+                        toolActiveFile.imageDataUrl &&
+                        !isApprovedOutput &&
+                        (!stageImageResult || inToolViewTab === 'settings') ? (
+                          <div className="w-full max-w-3xl mx-auto">
+                            <LiveImageInteractiveStage
+                              toolId={activeTool.id}
+                              sourceDataUrl={toolActiveFile.imageDataUrl}
+                              secondaryDataUrl={
+                                activeTool.id === 'img-42-compare-slider' && toolFiles.length >= 2
+                                  ? toolFiles[1]?.imageDataUrl
+                                  : undefined
+                              }
+                              outputDataUrl={stageImageResult?.outputDataUrl}
+                              params={toolParams}
+                              onUpdateParam={(k, v) => updateActiveToolParam(k, v)}
+                              onNotify={(msg, tone) => pushToast(msg, tone || 'info')}
+                            />
+                          </div>
+                        ) : stageImageResult ? (
                           Boolean(stageImageResult.outputDataUrl?.startsWith('data:image/')) ? (
                             <div
                               onContextMenu={(e) => {
@@ -7074,10 +7306,44 @@ function FileWorksWorkspace() {
                                 alt={toolActiveFile.name}
                                 referrerPolicy="no-referrer"
                                 style={{
-                                  transform: `scale(${imageStageZoom === 200 ? 1.5 : 1}) rotate(${stageRotateDeg}deg) scaleX(${stageFlipH ? -1 : 1})`,
+                                  transform: `scale(${imageStageZoom === 200 ? 1.5 : 1}) rotate(${
+                                    stageRotateDeg +
+                                    (activeTool.id === 'img-5-rotate-flip'
+                                      ? toolParams.operation === '90'
+                                        ? 90
+                                        : toolParams.operation === '180'
+                                        ? 180
+                                        : toolParams.operation === '270'
+                                        ? 270
+                                        : toolParams.operation === 'custom-angle'
+                                        ? Number(toolParams.customAngle) || 0
+                                        : 0
+                                      : 0)
+                                  }deg) scaleX(${
+                                    (stageFlipH ? -1 : 1) *
+                                    (activeTool.id === 'img-5-rotate-flip' && toolParams.operation === 'flip-h' ? -1 : 1)
+                                  }) scaleY(${
+                                    activeTool.id === 'img-5-rotate-flip' && toolParams.operation === 'flip-v' ? -1 : 1
+                                  })`,
+                                  filter:
+                                    activeTool.id === 'img-48-color-correction'
+                                      ? `brightness(${1 + (Number(toolParams.brightness) || 0) / 100}) contrast(${
+                                          1 + (Number(toolParams.contrast) || 0) / 100
+                                        }) saturate(${1 + (Number(toolParams.saturation) || 0) / 100}) hue-rotate(${
+                                          Number(toolParams.hue) || 0
+                                        }deg)`
+                                      : activeTool.id === 'img-45-blur-tools'
+                                      ? `blur(${Math.min(18, Math.round((Number(toolParams.radius) || 6) * 0.45))}px)`
+                                      : activeTool.id === 'img-52-duotone-studio'
+                                      ? 'grayscale(1) contrast(1.15)'
+                                      : undefined,
+                                  borderRadius:
+                                    activeTool.id === 'img-6-round-corners'
+                                      ? `${Math.min(48, Math.round((Number(toolParams.cornerRadius) || 24) * 0.6))}px`
+                                      : undefined,
                                   transformOrigin: 'center',
                                 }}
-                                className="max-h-[340px] w-auto object-contain block transition-transform duration-300 ease-out"
+                                className="max-h-[340px] w-auto object-contain block transition-all duration-150 ease-out"
                               />
                             </div>
                           ) : (
@@ -7779,8 +8045,8 @@ function FileWorksWorkspace() {
                 <div className="flex items-center gap-0.5 p-0.5 bg-slate-800/90 border border-slate-700/70 rounded-full text-xs">
                   {(
                     [
-                      { id: 'sheets' as const, label: 'Visual Sheets' },
-                      { id: 'native' as const, label: 'Browser PDF Frame' },
+                      { id: 'native' as const, label: 'Canvas PDF Render' },
+                      { id: 'sheets' as const, label: 'Visual Inspector Sheets' },
                     ] as const
                   ).map((mTab) => {
                     const isModalTabActive = pdfModalTab === mTab.id;
@@ -7925,13 +8191,27 @@ function FileWorksWorkspace() {
             </motion.div>
 
             {/* Modal Viewport */}
-            <div className="flex-1 overflow-auto p-3 sm:p-8 flex flex-col items-center gap-6 bg-studio-dots">
-              {pdfModalTab === 'native' && pdfViewerModal.blobUrl ? (
-                <iframe
-                  src={pdfViewerModal.blobUrl}
-                  title={pdfViewerModal.fileName}
-                  className="w-full max-w-5xl h-full min-h-[75vh] rounded-2xl bg-white border border-slate-700 shadow-2xl"
-                />
+            <div className="flex-1 overflow-auto p-3 sm:p-6 flex flex-col items-center gap-4 bg-studio-dots">
+              {pdfModalTab === 'native' ? (
+                <div className="w-full max-w-5xl">
+                  <PdfjsCanvasViewer
+                    pdfBytes={pdfViewerModal.bytes}
+                    fileName={pdfViewerModal.fileName}
+                    visualMeta={pdfViewerModal.visualMeta}
+                    stageBadge={stagePdfResult ? 'output' : 'source'}
+                    extractedText={pdfViewerModal.pages
+                      .map((p, idx) => `--- Page ${idx + 1} ---\n${p.text}`)
+                      .join('\n\n')}
+                    showExtractedTextOption={true}
+                    showThumbnailStrip={pdfViewerModal.pages.length > 1}
+                    fullHeight={true}
+                    onCopyText={(txt) => {
+                      if (!requireAuthForAction('copy extracted document text')) return;
+                      void copyTextToClipboard(txt);
+                      pushToast('Copied extracted text to clipboard', 'success');
+                    }}
+                  />
+                </div>
               ) : (
                 pdfViewerModal.pages.map((p) =>
                   renderVisualPdfSheet(
@@ -8139,7 +8419,9 @@ function FileWorksWorkspace() {
                     Zero extra parameters needed — ready to execute on your uploaded file.
                   </p>
                 ) : (
-                  activeTool.params.map((param) => {
+                  activeTool.params
+                    .filter((param) => shouldShowToolParam(activeTool.id, param.key, toolParams))
+                    .map((param) => {
                     const val = toolParams[param.key] ?? param.defaultValue;
                     const sheetId = `sheet-param-${activeTool.id}-${param.key}`;
                     return (
@@ -8391,53 +8673,7 @@ function FileWorksWorkspace() {
               <X className="w-3.5 h-3.5" />
             </button>
           </motion.div>
-        ) : (
-          !isSettingsOpen &&
-          !isUserMenuOpen &&
-          !isSearchOpen &&
-          !isSmartDropOpen &&
-          !isShortcutsOpen &&
-          !isScratchpadOpen &&
-          !isApkFallbackOpen &&
-          !pdfViewerModal &&
-          !assetPreviewModal &&
-          !isMobileToolDrawerOpen &&
-          !isMobileInspectorSheetOpen &&
-          !isGuestAuthModalOpen &&
-          toasts.length === 0 &&
-          pwaInstall.canPromptNativeInstall &&
-          !pwaInstall.isApk &&
-          !pwaInstall.isTwa &&
-          !pwaInstall.isPwaInstalled &&
-          !dismissedInstallPill && (
-            <motion.div
-              key="pwa-install-pill"
-              initial={{ opacity: 0, y: 14, scale: 0.92 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 12, scale: 0.92 }}
-              transition={{ type: 'spring', stiffness: 420, damping: 30 }}
-              data-testid="pwa-install-floating-pill"
-              className="fixed bottom-[calc(5.15rem+var(--safe-bottom))] md:bottom-[calc(1rem+var(--safe-bottom))] right-3 sm:right-4 z-[35] liquid-glass-pill-emerald rounded-full px-3.5 py-2 shadow-2xl flex items-center gap-2 text-xs"
-            >
-              <Smartphone className="w-3.5 h-3.5 shrink-0 icon-spring" />
-              <button
-                type="button"
-                onClick={handleTriggerPwaInstall}
-                className="font-bold whitespace-nowrap hover:underline tactile-press"
-              >
-                Install App
-              </button>
-              <button
-                type="button"
-                onClick={() => setDismissedInstallPill(true)}
-                aria-label="Dismiss install app prompt"
-                className="p-0.5 rounded-full opacity-75 hover:opacity-100 transition-opacity"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </motion.div>
-          )
-        )}
+        ) : null}
       </AnimatePresence>
       </div>
     </div>

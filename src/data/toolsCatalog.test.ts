@@ -32,10 +32,10 @@ test('Image Studio contains all 7 categories and 60 tool groups numbered 1 to 60
   }
 });
 
-test('Extra Tools contains 6 categories and 43 tools numbered 1 to 43 with strict exclusions', () => {
+test('Extra Tools contains 6 categories and 44 tools numbered 1 to 44 with strict exclusions', () => {
   assert.equal(EXTRA_CATEGORIES.length, 6);
-  assert.equal(EXTRA_TOOLS.length, 43);
-  for (let i = 0; i < 43; i++) {
+  assert.equal(EXTRA_TOOLS.length, 44);
+  for (let i = 0; i < 44; i++) {
     assert.equal(EXTRA_TOOLS[i].number, i + 1);
     assert.equal(EXTRA_TOOLS[i].studio, 'extra');
     assert.ok(EXTRA_TOOLS[i].name.length > 0);
@@ -51,7 +51,7 @@ test('Filter presets exceed 310+ requirement and encryption profiles exceed 100+
   assert.ok(ENCRYPTION_104_PROFILES.length >= 100);
 });
 
-test('searchStudioTools filters accurately across PDF, Image, and Extra Tools (169 total tools) and rich keywords', () => {
+test('searchStudioTools filters accurately across PDF, Image, and Extra Tools (170 total tools) and rich keywords', async () => {
   const batesResults = searchStudioTools('Bates', 'pdf');
   assert.equal(batesResults.length, 1);
   assert.equal(batesResults[0].number, 43);
@@ -64,14 +64,22 @@ test('searchStudioTools filters accurately across PDF, Image, and Extra Tools (1
   assert.equal(graphingResults.length, 1);
   assert.equal(graphingResults[0].number, 9);
 
-  // Verify rich search keywords for the 10 new tools (#39-#43 in extra, #56-#60 in image)
-  for (const kw of ['binary', 'decimal', 'morse', 'cipher', 'caesar', 'base64', 'unicode', 'ascii', 'steganography', 'qr']) {
+  // Verify rich search keywords including #44 ZIP Bomb Builder & Compression Lab
+  for (const kw of ['binary', 'decimal', 'morse', 'cipher', 'caesar', 'base64', 'unicode', 'ascii', 'steganography', 'qr', 'zip bomb', 'huffman']) {
     const hits = searchStudioTools(kw);
     assert.ok(hits.length > 0, `Expected search keyword "${kw}" to match at least 1 tool`);
   }
 
   const allTools = searchStudioTools('');
-  assert.equal(allTools.length, 169);
+  assert.equal(allTools.length, 170);
+
+  // Regression guard: ensure every PDF/Image tool ID referenced in smartWorkspaceTools.ts resolves in catalog
+  const fs = await import('node:fs/promises');
+  const smartSrc = await fs.readFile(new URL('../utils/smartWorkspaceTools.ts', import.meta.url), 'utf8');
+  const catalogIds = new Set(allTools.map((t) => t.id));
+  for (const m of smartSrc.matchAll(/['"]((?:pdf|img)-\d+-[a-z0-9-]+)['"]/g)) {
+    assert.ok(catalogIds.has(m[1]), `smartWorkspaceTools.ts references unknown tool ID: ${m[1]}`);
+  }
 });
 
 test('userStorage strictly isolates preferences and workspace snapshots per user.uid', async () => {

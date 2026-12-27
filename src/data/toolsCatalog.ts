@@ -1311,7 +1311,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     engineLabel: 'Aspect-Locked Canvas Cropper',
     outputExt: 'png',
     params: [
-      { key: 'aspectRatio', label: 'Aspect Ratio Preset', type: 'select', defaultValue: '16:9', options: [{ label: '16:9 Widescreen', value: '16:9' }, { label: '1:1 Square', value: '1:1' }, { label: '4:3 Classic', value: '4:3' }, { label: '3:4 Portrait', value: '3:4' }, { label: '9:16 Vertical Story', value: '9:16' }, { label: 'Custom Width × Height', value: 'custom' }] },
+      { key: 'aspectRatio', label: 'Aspect Ratio Preset', type: 'select', defaultValue: 'free', options: [{ label: 'Freeform (Drag Handles)', value: 'free' }, { label: 'Original Ratio', value: 'original' }, { label: '16:9 Widescreen', value: '16:9' }, { label: '1:1 Square', value: '1:1' }, { label: '4:5 Social Portrait', value: '4:5' }, { label: '4:3 Classic', value: '4:3' }, { label: '3:4 Portrait', value: '3:4' }, { label: '9:16 Vertical Story', value: '9:16' }, { label: 'Custom Width × Height', value: 'custom' }] },
       { key: 'customWidth', label: 'Custom Crop Width (px, when Custom)', type: 'number', defaultValue: 640, min: 16, max: 4096 },
       { key: 'customHeight', label: 'Custom Crop Height (px, when Custom)', type: 'number', defaultValue: 480, min: 16, max: 4096 },
       { key: 'zoomCrop', label: 'Center Crop Zoom (%)', type: 'range', defaultValue: 90, min: 40, max: 100, step: 5 },
@@ -1330,7 +1330,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     outputExt: 'zip',
     supportsBatch: true,
     params: [
-      { key: 'aspectRatio', label: 'Batch Target Aspect Ratio', type: 'select', defaultValue: '1:1', options: [{ label: '1:1 Square Avatar/Product', value: '1:1' }, { label: '16:9 Landscape', value: '16:9' }, { label: '4:5 Social Portrait', value: '4:5' }, { label: 'Custom Width × Height', value: 'custom' }] },
+      { key: 'aspectRatio', label: 'Batch Target Aspect Ratio', type: 'select', defaultValue: '1:1', options: [{ label: 'Original Ratio', value: 'original' }, { label: '1:1 Square Avatar/Product', value: '1:1' }, { label: '16:9 Landscape', value: '16:9' }, { label: '4:5 Social Portrait', value: '4:5' }, { label: '9:16 Vertical Story', value: '9:16' }, { label: 'Custom Width × Height', value: 'custom' }] },
       { key: 'customWidth', label: 'Custom Crop Width (px, when Custom)', type: 'number', defaultValue: 600, min: 16, max: 4096 },
       { key: 'customHeight', label: 'Custom Crop Height (px, when Custom)', type: 'number', defaultValue: 600, min: 16, max: 4096 },
     ],
@@ -3123,6 +3123,20 @@ export const EXTRA_TOOLS: StudioTool[] = [
     engineLabel: 'Unicode Codepoint & UTF-8 Byte Sequence Analyzer',
     outputExt: 'csv',
     keywords: ['unicode', 'ascii', 'codepoint', 'utf-8', 'hex', 'binary', 'decimal', 'character inspector'],
+    params: [],
+  },
+  {
+    id: 'extra-44-zip-bomb-compression-studio',
+    number: 44,
+    studio: 'extra',
+    categoryId: 'extra-encoding-ciphers',
+    categoryName: 'Encoding & Ciphers',
+    name: 'ZIP Bomb Builder & Compression Lab',
+    shortDesc: 'Streaming nested DEFLATE archive generator, interactive LZ77/Huffman encoder visualizer, and header-only bomb scanner',
+    executionMode: 'Client-Side (Browser)',
+    engineLabel: 'DEFLATE Layer Assembler & EOCD Central Directory Scanner',
+    outputExt: 'zip',
+    keywords: ['zip bomb', 'compression', 'lz77', 'huffman', 'deflate', 'nested zip', 'archive scanner', 'ratio', '42.zip'],
     params: [],
   },
 ];

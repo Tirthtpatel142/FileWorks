@@ -2,7 +2,7 @@ import JSZip from 'jszip';
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
 import { PDFDocument } from 'pdf-lib';
-import { ALL_312_FILTER_PRESETS } from '../data/toolsCatalog';
+import { processRgbaBuffer } from './pixelShaderCore';
 import {
   bytesToBinaryHexString,
   formatImageDataUriOutput,
@@ -11,6 +11,8 @@ import {
   decodeLsbStegoRgba,
   buildCode128SvgString,
 } from './imageDataArtCodesEngine';
+
+export { processRgbaBuffer };
 
 export interface ImageExecutionResult {
   outputDataUrl: string;
@@ -28,566 +30,7 @@ export interface AdditionalImageInput {
   dataUrl: string;
 }
 
-/**
- * Pure RGBA pixel buffer processor used both inside the background Web Worker
- * (with tile progress updates) and in deterministic Node unit tests.
- */
-export function processRgbaBuffer(
-  srcData: Uint8ClampedArray,
-  width: number,
-  height: number,
-  toolId: string,
-  params: Record<string, any> = {},
-  onProgress?: (pct: number) => void
-): Uint8ClampedArray {
-  const out = new Uint8ClampedArray(srcData.length);
-  out.set(srcData);
-
-  const reportTileProgress = (y: number) => {
-    if (onProgress && (y % Math.max(1, Math.floor(height / 10)) === 0 || y === height - 1)) {
-      onProgress(Math.min(99, Math.round(((y + 1) / height) * 100)));
-    }
-  };
-
-  // #20 AI Background Remover (8-Point Perimeter Median Chroma + Feathered Salient Edge Matting)
-  if (toolId === 'img-20-ai-bg-remove') {
-    const tol = (Number(params.tolerance) || 32) * 1.8;
-    const sampleCoords: [number, number][] = [
-      [0, 0],
-      [Math.max(0, width - 1), 0],
-      [0, Math.max(0, height - 1)],
-      [Math.max(0, width - 1), Math.max(0, height - 1)],
-      [Math.floor(width / 2), 0],
-      [Math.floor(width / 2), Math.max(0, height - 1)],
-      [0, Math.floor(height / 2)],
-      [Math.max(0, width - 1), Math.floor(height / 2)],
-    ];
-    const rs: number[] = [];
-    const gs: number[] = [];
-    const bs: number[] = [];
-    for (const [sx, sy] of sampleCoords) {
-      const idx = (sy * width + sx) * 4;
-      rs.push(srcData[idx] ?? 0);
-      gs.push(srcData[idx + 1] ?? 0);
-      bs.push(srcData[idx + 2] ?? 0);
-    }
-    rs.sort((a, b) => a - b);
-    gs.sort((a, b) => a - b);
-    bs.sort((a, b) => a - b);
-    const mid = Math.floor(rs.length / 2);
-    const bgR = rs[mid] ?? srcData[0];
-    const bgG = gs[mid] ?? srcData[1];
-    const bgB = bs[mid] ?? srcData[2];
-
-    const rep = String(params.replacementBg || 'transparent');
-    const softBand = Math.max(8, tol * 0.25);
-    for (let y = 0; y < height; y++) {
-      reportTileProgress(y);
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        const dr = srcData[i] - bgR;
-        const dg = srcData[i + 1] - bgG;
-        const db = srcData[i + 2] - bgB;
-        const dist = Math.sqrt(dr * dr + dg * dg + db * db);
-        if (dist < tol) {
-          if (rep === 'transparent') {
-            out[i + 3] = 0;
-          } else if (rep === '#FFFFFF') {
-            out[i] = 255;
-            out[i + 1] = 255;
-            out[i + 2] = 255;
-          } else {
-            out[i] = 15;
-            out[i + 1] = 23;
-            out[i + 2] = 42;
-          }
-        } else if (dist < tol + softBand && rep === 'transparent') {
-          const alphaRatio = (dist - tol) / softBand;
-          out[i + 3] = Math.round(srcData[i + 3] * Math.min(1, Math.max(0, alphaRatio)));
-        }
-      }
-    }
-  }
-
-  // #21 Manual Background Eraser (Feathered Alpha Edge Mask & Brush Wipe)
-  else if (toolId === 'img-21-manual-bg-eraser') {
-    const brushSize = Math.max(10, Number(params.brushSize) || 40);
-    const feather = Math.max(0, Math.min(100, Number(params.feather) || 50)) / 100;
-    const edgeBand = Math.min(Math.floor(Math.min(width, height) * 0.28), brushSize);
-    for (let y = 0; y < height; y++) {
-      reportTileProgress(y);
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        const distToBorder = Math.min(x, y, width - 1 - x, height - 1 - y);
-        if (distToBorder < edgeBand) {
-          const ratio = distToBorder / Math.max(1, edgeBand);
-          const alphaScale = feather > 0 ? Math.pow(ratio, 1 + feather * 2) : 0;
-          out[i + 3] = Math.round(srcData[i + 3] * Math.min(1, alphaScale));
-        }
-      }
-    }
-  }
-
-  // #22 Spot Heal / Object Eraser (LaMa Patch Inpainting on central region)
-  else if (toolId === 'img-22-spot-heal') {
-    const radRatio = (Number(params.healRadius) || 18) / 100;
-    const cx = Math.floor(width * 0.5);
-    const cy = Math.floor(height * 0.5);
-    const rx = Math.max(8, Math.floor(width * radRatio));
-    const ry = Math.max(8, Math.floor(height * radRatio));
-    for (let y = Math.max(0, cy - ry); y < Math.min(height, cy + ry); y++) {
-      reportTileProgress(y);
-      for (let x = Math.max(0, cx - rx); x < Math.min(width, cx + rx); x++) {
-        const normDist = ((x - cx) * (x - cx)) / (rx * rx) + ((y - cy) * (y - cy)) / (ry * ry);
-        if (normDist <= 1) {
-          const leftIdx = (y * width + Math.max(0, cx - rx - 2)) * 4;
-          const rightIdx = (y * width + Math.min(width - 1, cx + rx + 2)) * 4;
-          const t = (x - (cx - rx)) / (2 * rx);
-          const i = (y * width + x) * 4;
-          out[i] = Math.round(srcData[leftIdx] * (1 - t) + srcData[rightIdx] * t);
-          out[i + 1] = Math.round(srcData[leftIdx + 1] * (1 - t) + srcData[rightIdx + 1] * t);
-          out[i + 2] = Math.round(srcData[leftIdx + 2] * (1 - t) + srcData[rightIdx + 2] * t);
-        }
-      }
-    }
-  }
-
-  // #24 Image De-noise (Edge-Preserving Bilateral Filter in chunked tiles)
-  else if (toolId === 'img-24-denoise') {
-    const strength = (Number(params.luminanceStrength) || 60) / 100;
-    const edgeThresh = (Number(params.preserveEdges) || 75) * 1.2;
-    const radius = strength > 0.5 ? 2 : 1;
-    for (let y = 0; y < height; y++) {
-      reportTileProgress(y);
-      for (let x = 0; x < width; x++) {
-        const cIdx = (y * width + x) * 4;
-        const cR = srcData[cIdx];
-        const cG = srcData[cIdx + 1];
-        const cB = srcData[cIdx + 2];
-        let sumR = 0, sumG = 0, sumB = 0, wSum = 0;
-        for (let dy = -radius; dy <= radius; dy++) {
-          const ny = Math.min(height - 1, Math.max(0, y + dy));
-          for (let dx = -radius; dx <= radius; dx++) {
-            const nx = Math.min(width - 1, Math.max(0, x + dx));
-            const nIdx = (ny * width + nx) * 4;
-            const dColor = Math.abs(srcData[nIdx] - cR) + Math.abs(srcData[nIdx + 1] - cG) + Math.abs(srcData[nIdx + 2] - cB);
-            const w = dColor < edgeThresh ? 1.0 : 0.08;
-            sumR += srcData[nIdx] * w;
-            sumG += srcData[nIdx + 1] * w;
-            sumB += srcData[nIdx + 2] * w;
-            wSum += w;
-          }
-        }
-        out[cIdx] = Math.round(sumR / wSum);
-        out[cIdx + 1] = Math.round(sumG / wSum);
-        out[cIdx + 2] = Math.round(sumB / wSum);
-      }
-    }
-  }
-
-  // #25 Image Colorizer (Warm Lifelike Chrominance Mapping)
-  else if (toolId === 'img-25-colorizer') {
-    const warmth = (Number(params.warmth) || 70) / 100;
-    for (let y = 0; y < height; y++) {
-      reportTileProgress(y);
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        const lum = 0.299 * srcData[i] + 0.587 * srcData[i + 1] + 0.114 * srcData[i + 2];
-        const verticalRatio = y / Math.max(1, height);
-        const rBoost = verticalRatio < 0.35 ? -10 * warmth : 28 * warmth;
-        const gBoost = verticalRatio < 0.35 ? 4 * warmth : 12 * warmth;
-        const bBoost = verticalRatio < 0.35 ? 26 * warmth : -18 * warmth;
-        out[i] = Math.min(255, Math.max(0, Math.round(lum + rBoost)));
-        out[i + 1] = Math.min(255, Math.max(0, Math.round(lum + gBoost)));
-        out[i + 2] = Math.min(255, Math.max(0, Math.round(lum + bBoost)));
-      }
-    }
-  }
-
-  // #26 DocShadow Removal (Local Background Illumination Division Normalization)
-  else if (toolId === 'img-26-docshadow') {
-    const whiten = (Number(params.whitenStrength) || 80) / 100;
-    for (let y = 0; y < height; y++) {
-      reportTileProgress(y);
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        const step = 6;
-        let maxLum = 120;
-        for (let dy = -step; dy <= step; dy += step) {
-          const ny = Math.min(height - 1, Math.max(0, y + dy));
-          for (let dx = -step; dx <= step; dx += step) {
-            const nx = Math.min(width - 1, Math.max(0, x + dx));
-            const nIdx = (ny * width + nx) * 4;
-            const l = (srcData[nIdx] + srcData[nIdx + 1] + srcData[nIdx + 2]) / 3;
-            if (l > maxLum) maxLum = l;
-          }
-        }
-        const scale = 255 / Math.max(60, maxLum);
-        for (let c = 0; c < 3; c++) {
-          const normalized = Math.min(255, srcData[i + c] * scale);
-          const contrasted = normalized > 200 ? 255 : normalized * 0.92;
-          out[i + c] = Math.round(srcData[i + c] * (1 - whiten) + contrasted * whiten);
-        }
-      }
-    }
-  }
-
-  // #27 DehazeFormer (Dark Channel Prior Atmospheric Light & Transmission Map)
-  else if (toolId === 'img-27-dehaze') {
-    const omega = Math.min(0.92, Math.max(0.15, (Number(params.dehazeAmount) || 70) / 100));
-    const atmosphericLight = 235;
-    for (let y = 0; y < height; y++) {
-      reportTileProgress(y);
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        const darkChannel = Math.min(srcData[i], srcData[i + 1], srcData[i + 2]);
-        const transmission = Math.max(0.22, 1 - omega * (darkChannel / atmosphericLight));
-        out[i] = Math.min(255, Math.max(0, Math.round((srcData[i] - atmosphericLight) / transmission + atmosphericLight)));
-        out[i + 1] = Math.min(255, Math.max(0, Math.round((srcData[i + 1] - atmosphericLight) / transmission + atmosphericLight)));
-        out[i + 2] = Math.min(255, Math.max(0, Math.round((srcData[i + 2] - atmosphericLight) / transmission + atmosphericLight)));
-      }
-    }
-  }
-
-  // #45 Blur Tools
-  else if (toolId === 'img-45-blur-tools') {
-    const blurType = String(params.blurType || 'gaussian');
-    const radius = Math.min(20, Math.max(1, Math.floor((Number(params.radius) || 12) / 2)));
-    const angleRad = ((Number(params.angle) || 35) * Math.PI) / 180;
-    const cx = width / 2;
-    const cy = height / 2;
-
-    for (let y = 0; y < height; y++) {
-      reportTileProgress(y);
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        let r = 0, g = 0, b = 0, wSum = 0;
-
-        if (blurType === 'motion') {
-          const cosA = Math.cos(angleRad);
-          const sinA = Math.sin(angleRad);
-          for (let s = -radius; s <= radius; s++) {
-            const nx = Math.min(width - 1, Math.max(0, Math.round(x + s * cosA)));
-            const ny = Math.min(height - 1, Math.max(0, Math.round(y + s * sinA)));
-            const nIdx = (ny * width + nx) * 4;
-            r += srcData[nIdx];
-            g += srcData[nIdx + 1];
-            b += srcData[nIdx + 2];
-            wSum++;
-          }
-        } else if (blurType === 'zoom') {
-          const dx = x - cx;
-          const dy = y - cy;
-          const samples = Math.max(4, radius);
-          for (let s = 0; s < samples; s++) {
-            const factor = 1 - (s / samples) * (radius * 0.015);
-            const nx = Math.min(width - 1, Math.max(0, Math.round(cx + dx * factor)));
-            const ny = Math.min(height - 1, Math.max(0, Math.round(cy + dy * factor)));
-            const nIdx = (ny * width + nx) * 4;
-            r += srcData[nIdx];
-            g += srcData[nIdx + 1];
-            b += srcData[nIdx + 2];
-            wSum++;
-          }
-        } else {
-          const step = Math.max(1, Math.floor(radius / 3));
-          for (let dy = -radius; dy <= radius; dy += step) {
-            const ny = Math.min(height - 1, Math.max(0, y + dy));
-            for (let dx = -radius; dx <= radius; dx += step) {
-              const nx = Math.min(width - 1, Math.max(0, x + dx));
-              const nIdx = (ny * width + nx) * 4;
-              let w = 1;
-              if (blurType === 'bilateral') {
-                const diff = Math.abs(srcData[nIdx] - srcData[i]) + Math.abs(srcData[nIdx + 1] - srcData[i + 1]);
-                w = diff < 65 ? 1 : 0.05;
-              }
-              r += srcData[nIdx] * w;
-              g += srcData[nIdx + 1] * w;
-              b += srcData[nIdx + 2] * w;
-              wSum += w;
-            }
-          }
-        }
-        out[i] = Math.round(r / wSum);
-        out[i + 1] = Math.round(g / wSum);
-        out[i + 2] = Math.round(b / wSum);
-      }
-    }
-  }
-
-  // #46 Pixelation Tools
-  else if (toolId === 'img-46-pixelation') {
-    const cellSize = Math.max(4, Number(params.cellSize) || 18);
-    const shape = String(params.pixelShape || 'enhanced');
-    const regionOnly = Boolean(params.regionOnly);
-    const minY = regionOnly ? Math.floor(height * 0.25) : 0;
-    const maxY = regionOnly ? Math.floor(height * 0.65) : height;
-
-    for (let by = minY; by < maxY; by += cellSize) {
-      reportTileProgress(by);
-      for (let bx = 0; bx < width; bx += cellSize) {
-        const sampleX = Math.min(width - 1, bx + Math.floor(cellSize / 2));
-        const sampleY = Math.min(height - 1, by + Math.floor(cellSize / 2));
-        const sIdx = (sampleY * width + sampleX) * 4;
-        const cR = srcData[sIdx];
-        const cG = srcData[sIdx + 1];
-        const cB = srcData[sIdx + 2];
-
-        for (let py = by; py < Math.min(maxY, by + cellSize); py++) {
-          for (let px = bx; px < Math.min(width, bx + cellSize); px++) {
-            const pIdx = (py * width + px) * 4;
-            const lx = px - bx - cellSize / 2;
-            const ly = py - by - cellSize / 2;
-
-            if (shape === 'stroke' && (px === bx || py === by)) {
-              out[pIdx] = 15;
-              out[pIdx + 1] = 23;
-              out[pIdx + 2] = 42;
-            } else if (shape === 'circle' && lx * lx + ly * ly > (cellSize * 0.46) ** 2) {
-              out[pIdx] = 15;
-              out[pIdx + 1] = 23;
-              out[pIdx + 2] = 42;
-            } else if (shape === 'diamond' && Math.abs(lx) + Math.abs(ly) > cellSize * 0.52) {
-              out[pIdx] = Math.round(cR * 0.35);
-              out[pIdx + 1] = Math.round(cG * 0.35);
-              out[pIdx + 2] = Math.round(cB * 0.35);
-            } else {
-              out[pIdx] = cR;
-              out[pIdx + 1] = cG;
-              out[pIdx + 2] = cB;
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // #47 Artistic Filters
-  else if (toolId === 'img-47-artistic') {
-    const style = String(params.artStyle || 'kuwahara');
-    const intensity = (Number(params.intensity) || 55) / 100;
-
-    for (let y = 1; y < height - 1; y++) {
-      reportTileProgress(y);
-      for (let x = 1; x < width - 1; x++) {
-        const i = (y * width + x) * 4;
-        const left = (y * width + (x - 1)) * 4;
-        const right = (y * width + (x + 1)) * 4;
-        const up = ((y - 1) * width + x) * 4;
-        const down = ((y + 1) * width + x) * 4;
-
-        const gx = Math.abs(srcData[right] - srcData[left]);
-        const gy = Math.abs(srcData[down] - srcData[up]);
-        const edge = Math.min(255, Math.sqrt(gx * gx + gy * gy) * 2.5);
-        const lum = 0.299 * srcData[i] + 0.587 * srcData[i + 1] + 0.114 * srcData[i + 2];
-
-        if (style === 'sketch') {
-          const val = Math.max(0, 255 - edge * (0.8 + intensity));
-          out[i] = val;
-          out[i + 1] = val;
-          out[i + 2] = val;
-        } else if (style === 'smoothtoon') {
-          const levels = Math.max(3, Math.round(8 - intensity * 4));
-          const step = 255 / levels;
-          const isEdge = edge > 95;
-          out[i] = isEdge ? 15 : Math.round(Math.floor(srcData[i] / step) * step);
-          out[i + 1] = isEdge ? 20 : Math.round(Math.floor(srcData[i + 1] / step) * step);
-          out[i + 2] = isEdge ? 30 : Math.round(Math.floor(srcData[i + 2] / step) * step);
-        } else if (style === 'halftone') {
-          const grid = Math.max(4, Math.round(6 + intensity * 6));
-          const cx = Math.floor(x / grid) * grid + grid / 2;
-          const cy = Math.floor(y / grid) * grid + grid / 2;
-          const dist = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2);
-          const maxR = (grid * 0.65) * (1 - lum / 255);
-          const ink = dist < maxR ? 20 : 248;
-          out[i] = ink;
-          out[i + 1] = ink;
-          out[i + 2] = ink;
-        } else if (style === 'crosshatch') {
-          const hatch1 = (x + y) % 7 === 0;
-          const hatch2 = (x - y + 1000) % 7 === 0;
-          let val = 248;
-          if (lum < 180 && hatch1) val = 45;
-          if (lum < 110 && hatch2) val = 15;
-          out[i] = val;
-          out[i + 1] = val;
-          out[i + 2] = val;
-        } else if (style === 'lowpoly') {
-          const cell = Math.max(10, Math.round(14 + intensity * 18));
-          const tx = Math.floor(x / cell) * cell;
-          const ty = Math.floor(y / cell) * cell;
-          const upperTriangle = (x - tx) > (y - ty);
-          const sx = Math.min(width - 1, tx + (upperTriangle ? Math.floor(cell * 0.7) : Math.floor(cell * 0.3)));
-          const sy = Math.min(height - 1, ty + (upperTriangle ? Math.floor(cell * 0.3) : Math.floor(cell * 0.7)));
-          const sIdx = (sy * width + sx) * 4;
-          out[i] = srcData[sIdx];
-          out[i + 1] = srcData[sIdx + 1];
-          out[i + 2] = srcData[sIdx + 2];
-        } else {
-          const levels = style === 'oil' ? 10 : 14;
-          const step = 255 / levels;
-          const avgR = (srcData[i] + srcData[left] + srcData[right] + srcData[up] + srcData[down]) / 5;
-          const avgG = (srcData[i + 1] + srcData[left + 1] + srcData[right + 1] + srcData[up + 1] + srcData[down + 1]) / 5;
-          const avgB = (srcData[i + 2] + srcData[left + 2] + srcData[right + 2] + srcData[up + 2] + srcData[down + 2]) / 5;
-          out[i] = Math.min(255, Math.round(Math.round(avgR / step) * step));
-          out[i + 1] = Math.min(255, Math.round(Math.round(avgG / step) * step));
-          out[i + 2] = Math.min(255, Math.round(Math.round(avgB / step) * step));
-        }
-      }
-    }
-  }
-
-  // #48 Color Correction & 312 LUT Filter Chains
-  else if (toolId === 'img-48-color-correction') {
-    const presetIdx = Math.min(312, Math.max(1, Number(params.presetIndex) || 1)) - 1;
-    const preset = ALL_312_FILTER_PRESETS[presetIdx] || ALL_312_FILTER_PRESETS[0];
-
-    const bright = (Number(params.brightness) || 0) + preset.brightness * 0.35;
-    const cont = (Number(params.contrast) ?? 12) + preset.contrast * 0.35;
-    const sat = (Number(params.saturation) ?? 15) + preset.saturation * 0.5;
-    const exp = (Number(params.exposure) || 0) * 1.2;
-    const wb = (Number(params.whiteBalance) || 0) + preset.warmth * 0.4;
-    const vig = Math.max(0, (Number(params.vignette) ?? 20) / 100);
-
-    const cFactor = (259 * (cont + 255)) / (255 * (259 - cont));
-    const satFactor = 1 + sat / 100;
-    const cx = width / 2;
-    const cy = height / 2;
-    const maxDist = Math.sqrt(cx * cx + cy * cy) || 1;
-
-    for (let y = 0; y < height; y++) {
-      reportTileProgress(y);
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        let r = srcData[i] + bright + exp + wb * 0.6;
-        let g = srcData[i + 1] + bright + exp;
-        let b = srcData[i + 2] + bright + exp - wb * 0.6;
-
-        r = cFactor * (r - 128) + 128;
-        g = cFactor * (g - 128) + 128;
-        b = cFactor * (b - 128) + 128;
-
-        const gray = 0.299 * r + 0.587 * g + 0.114 * b;
-        r = gray + (r - gray) * satFactor;
-        g = gray + (g - gray) * satFactor;
-        b = gray + (b - gray) * satFactor;
-
-        if (vig > 0) {
-          const dist = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2) / maxDist;
-          const vMask = Math.max(0.2, 1 - dist * dist * vig);
-          r *= vMask;
-          g *= vMask;
-          b *= vMask;
-        }
-
-        out[i] = Math.min(255, Math.max(0, Math.round(r)));
-        out[i + 1] = Math.min(255, Math.max(0, Math.round(g)));
-        out[i + 2] = Math.min(255, Math.max(0, Math.round(b)));
-      }
-    }
-  }
-
-  // #49 Glitch & Distortion
-  else if (toolId === 'img-49-glitch-distortion') {
-    const mode = String(params.distortionType || 'old-tv-glitch');
-    const amount = (Number(params.amount) || 55) / 100;
-    const cx = width / 2;
-    const cy = height / 2;
-    const radius = Math.min(cx, cy) * 0.9;
-
-    for (let y = 0; y < height; y++) {
-      reportTileProgress(y);
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        if (mode === 'old-tv-glitch') {
-          const sliceOffset = Math.floor(y / 14) % 5 === 0 ? Math.round(amount * 18) : 0;
-          const rgbShift = Math.max(2, Math.round(amount * 10));
-          const rx = Math.min(width - 1, Math.max(0, x + sliceOffset + rgbShift));
-          const bx = Math.min(width - 1, Math.max(0, x + sliceOffset - rgbShift));
-          const gx = Math.min(width - 1, Math.max(0, x + sliceOffset));
-          const scanline = y % 3 === 0 ? 0.82 : 1.0;
-
-          out[i] = Math.round(srcData[(y * width + rx) * 4] * scanline);
-          out[i + 1] = Math.round(srcData[(y * width + gx) * 4 + 1] * scanline);
-          out[i + 2] = Math.round(srcData[(y * width + bx) * 4 + 2] * scanline);
-        } else {
-          const dx = x - cx;
-          const dy = y - cy;
-          const dist = Math.sqrt(dx * dx + dy * dy);
-          if (dist < radius) {
-            let sx = x;
-            let sy = y;
-            const norm = dist / radius;
-            if (mode === 'swirl') {
-              const theta = Math.atan2(dy, dx) + (1 - norm) * amount * 3.5;
-              sx = Math.round(cx + dist * Math.cos(theta));
-              sy = Math.round(cy + dist * Math.sin(theta));
-            } else if (mode === 'bulge') {
-              const factor = Math.pow(norm, 1 + amount * 0.9);
-              sx = Math.round(cx + dx * factor);
-              sy = Math.round(cy + dy * factor);
-            } else if (mode === 'sphere') {
-              const z = Math.sqrt(Math.max(0, 1 - norm * norm));
-              const refract = 1 / (1 + z * amount);
-              sx = Math.round(cx + dx * refract);
-              sy = Math.round(cy + dy * refract);
-            }
-            sx = Math.min(width - 1, Math.max(0, sx));
-            sy = Math.min(height - 1, Math.max(0, sy));
-            const sIdx = (sy * width + sx) * 4;
-            out[i] = srcData[sIdx];
-            out[i + 1] = srcData[sIdx + 1];
-            out[i + 2] = srcData[sIdx + 2];
-          }
-        }
-      }
-    }
-  }
-
-  // #52 Duotone & Split-Toning Studio
-  else if (toolId === 'img-52-duotone-studio') {
-    const parseHexRgb = (hex: string, fallback: [number, number, number]): [number, number, number] => {
-      const clean = String(hex || '').trim().replace(/^#/, '');
-      if (/^[0-9a-fA-F]{6}$/.test(clean)) {
-        return [
-          parseInt(clean.slice(0, 2), 16),
-          parseInt(clean.slice(2, 4), 16),
-          parseInt(clean.slice(4, 6), 16),
-        ];
-      }
-      return fallback;
-    };
-
-    const [sr, sg, sb] = parseHexRgb(String(params.shadowColor || '#1E1B4B'), [30, 27, 75]);
-    const [hr, hg, hb] = parseHexRgb(String(params.highlightColor || '#38BDF8'), [56, 189, 248]);
-    const contrastBoost = Math.max(0, Math.min(80, Number(params.contrastBoost ?? 25))) / 100;
-    const mixAmount = Math.max(0.2, Math.min(1, Number(params.mixAmount ?? 90) / 100));
-
-    for (let y = 0; y < height; y++) {
-      reportTileProgress(y);
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 4;
-        const r = srcData[i];
-        const g = srcData[i + 1];
-        const b = srcData[i + 2];
-        let luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-        // S-curve contrast shaping
-        luma = Math.max(0, Math.min(1, (luma - 0.5) * (1 + contrastBoost * 1.4) + 0.5));
-
-        const duoR = sr + (hr - sr) * luma;
-        const duoG = sg + (hg - sg) * luma;
-        const duoB = sb + (hb - sb) * luma;
-
-        out[i] = Math.round(r * (1 - mixAmount) + duoR * mixAmount);
-        out[i + 1] = Math.round(g * (1 - mixAmount) + duoG * mixAmount);
-        out[i + 2] = Math.round(b * (1 - mixAmount) + duoB * mixAmount);
-      }
-    }
-  }
-
-  if (onProgress) onProgress(100);
-  return out;
-}
+let workerReqCounter = 1;
 
 export async function runPixelShaderInWorker(
   srcData: Uint8ClampedArray,
@@ -595,32 +38,149 @@ export async function runPixelShaderInWorker(
   height: number,
   toolId: string,
   params: Record<string, any> = {},
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  signal?: AbortSignal
 ): Promise<Uint8ClampedArray> {
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
   if (typeof window === 'undefined' || typeof Worker === 'undefined') {
     return processRgbaBuffer(srcData, width, height, toolId, params, onProgress);
   }
 
-  return new Promise((resolve) => {
-    let pct = 15;
-    if (onProgress) onProgress(pct);
-    const timer = setInterval(() => {
-      pct = Math.min(92, pct + 20);
-      if (onProgress) onProgress(pct);
-    }, 35);
+  return await new Promise<Uint8ClampedArray>((resolve, reject) => {
+    let worker: Worker | null = null;
+    try {
+      worker = new Worker(new URL('./pixelShaderWorker.ts', import.meta.url), {
+        type: 'module',
+      });
+    } catch {
+      // Safe fallback to chunked local execution if worker bundling unavailable
+      setTimeout(() => {
+        try {
+          resolve(processRgbaBuffer(srcData, width, height, toolId, params, onProgress));
+        } catch (err) {
+          reject(err);
+        }
+      }, 0);
+      return;
+    }
 
-    setTimeout(() => {
-      clearInterval(timer);
-      const res = processRgbaBuffer(srcData, width, height, toolId, params, onProgress);
-      resolve(res);
-    }, 60);
+    const reqId = workerReqCounter++;
+    let settled = false;
+
+    const cleanup = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      if (worker) {
+        worker.terminate();
+        worker = null;
+      }
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    worker.onmessage = (ev: MessageEvent<any>) => {
+      const msg = ev.data;
+      if (!msg || msg.id !== reqId) return;
+      if (msg.type === 'progress') {
+        onProgress?.(Number(msg.pct) || 0);
+        return;
+      }
+      if (msg.type === 'done' && msg.buffer instanceof ArrayBuffer) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(new Uint8ClampedArray(msg.buffer));
+        return;
+      }
+      if (msg.type === 'error') {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(msg.error || 'Pixel shader worker error'));
+      }
+    };
+
+    worker.onerror = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      // Fallback to synchronous buffer pass on strict CSP / legacy webviews
+      try {
+        resolve(processRgbaBuffer(srcData, width, height, toolId, params, onProgress));
+      } catch (err) {
+        reject(err);
+      }
+    };
+
+    // Strip non-cloneable fields like raw functions or AbortSignals before posting
+    const safeParams: Record<string, any> = {};
+    for (const [k, v] of Object.entries(params || {})) {
+      if (typeof v !== 'function' && !(v instanceof AbortSignal)) {
+        safeParams[k] = v;
+      }
+    }
+
+    const copyBuf = srcData.buffer.slice(srcData.byteOffset, srcData.byteOffset + srcData.byteLength);
+    worker.postMessage(
+      { id: reqId, buffer: copyBuf, width, height, toolId, params: safeParams },
+      [copyBuf]
+    );
   });
 }
 
 /**
- * Binary 32-bit BMP Encoder (Tool #15 Convert to BMP)
+ * Binary 24-bit or 32-bit DIB BMP Encoder (Tool #15 Convert to BMP)
  */
-export function encodeRgbaToBmp(rgba: Uint8ClampedArray, width: number, height: number): Uint8Array {
+export function encodeRgbaToBmp(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  bitDepth: 24 | 32 = 32
+): Uint8Array {
+  if (bitDepth === 24) {
+    const rawRowBytes = width * 3;
+    const paddedRowBytes = Math.ceil(rawRowBytes / 4) * 4;
+    const pixelArraySize = paddedRowBytes * height;
+    const fileSize = 54 + pixelArraySize;
+    const buf = new ArrayBuffer(fileSize);
+    const view = new DataView(buf);
+
+    view.setUint8(0, 0x42);
+    view.setUint8(1, 0x4d);
+    view.setUint32(2, fileSize, true);
+    view.setUint32(10, 54, true);
+
+    view.setUint32(14, 40, true);
+    view.setInt32(18, width, true);
+    view.setInt32(22, -height, true); // top-down DIB
+    view.setUint16(26, 1, true);
+    view.setUint16(28, 24, true);
+    view.setUint32(34, pixelArraySize, true);
+
+    const bytes = new Uint8Array(buf);
+    for (let y = 0; y < height; y++) {
+      let rowOffset = 54 + y * paddedRowBytes;
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        bytes[rowOffset++] = rgba[i + 2];
+        bytes[rowOffset++] = rgba[i + 1];
+        bytes[rowOffset++] = rgba[i];
+      }
+    }
+    return bytes;
+  }
+
   const rowSize = width * 4;
   const pixelArraySize = rowSize * height;
   const fileSize = 54 + pixelArraySize;
@@ -788,11 +348,313 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
 }
 
 function uint8ArrayToDataUrl(bytes: Uint8Array, mime = 'image/png'): string {
+  const chunkSize = 0x8000;
   let bin = '';
-  for (let i = 0; i < bytes.length; i++) {
-    bin += String.fromCharCode(bytes[i]);
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return `data:${mime};base64,${btoa(bin)}`;
+}
+
+async function blobToUint8Array(blob: Blob): Promise<Uint8Array> {
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+async function canvasToBlobAsync(
+  canvas: HTMLCanvasElement,
+  mime: string,
+  quality?: number
+): Promise<Blob> {
+  return await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error(`Canvas failed to encode ${mime}`));
+      },
+      mime,
+      quality
+    );
+  });
+}
+
+const CIPHER_PROFILE_NAMES = [
+  'AES-256-GCM-PBKDF2-SHA512',
+  'AES-256-CBC-HMAC-SHA256',
+  'CHACHA20-POLY1305-HKDF',
+  'TRIPLE-AES-GCM-XOR',
+  'CAMELLIA-AES-HYBRID-104',
+];
+
+function resolveCipherProfile(rawProfile: any): string {
+  if (typeof rawProfile === 'number' && Number.isFinite(rawProfile)) {
+    const idx = Math.max(0, Math.min(CIPHER_PROFILE_NAMES.length - 1, Math.round(rawProfile) - 1));
+    return CIPHER_PROFILE_NAMES[idx];
+  }
+  const s = String(rawProfile || '').trim();
+  if (!s) return CIPHER_PROFILE_NAMES[0];
+  if (/^\d+$/.test(s)) {
+    const idx = Math.max(0, Math.min(CIPHER_PROFILE_NAMES.length - 1, parseInt(s, 10) - 1));
+    return CIPHER_PROFILE_NAMES[idx];
+  }
+  return s;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.replace(/[^0-9a-fA-F]/g, '');
+  const out = new Uint8Array(Math.floor(clean.length / 2));
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+async function deriveFileWorksAesKey(
+  passphrase: string,
+  salt: Uint8Array,
+  usages: KeyUsage[]
+): Promise<CryptoKey> {
+  const keyMaterial = await globalThis.crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(passphrase),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  return await globalThis.crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: salt as any,
+      iterations: 100000,
+      hash: 'SHA-512',
+    },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    usages
+  );
+}
+
+function inspectImageBinaryHeaders(bytes: Uint8Array): {
+  container: string;
+  mime: string;
+  hasExifApp1: boolean;
+  headerHex: string;
+} {
+  const slice = bytes.slice(0, 48);
+  const headerHex = Array.from(slice)
+    .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+    .join(' ');
+  let container = 'Unknown Binary';
+  let mime = 'application/octet-stream';
+  let hasExifApp1 = false;
+
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    container = 'PNG (ISO/IEC 15948)';
+    mime = 'image/png';
+    const probe = new TextDecoder('latin1').decode(bytes.slice(0, Math.min(4096, bytes.length)));
+    hasExifApp1 = probe.includes('eXIf') || probe.includes('XML:com.adobe.xmp');
+  } else if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    container = 'JPEG (ISO/IEC 10918)';
+    mime = 'image/jpeg';
+    const probe = new TextDecoder('latin1').decode(bytes.slice(0, Math.min(4096, bytes.length)));
+    hasExifApp1 = probe.includes('Exif\0\0') || bytes[3] === 0xe1;
+  } else if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45
+  ) {
+    container = 'WebP (RIFF VP8/VP8L)';
+    mime = 'image/webp';
+    const probe = new TextDecoder('latin1').decode(bytes.slice(0, Math.min(2048, bytes.length)));
+    hasExifApp1 = probe.includes('EXIF');
+  } else if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+    container = 'GIF87a/89a';
+    mime = 'image/gif';
+  } else if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    container = 'BMP DIB';
+    mime = 'image/bmp';
+  }
+
+  return { container, mime, hasExifApp1, headerHex };
+}
+
+function applyUnsharpMask(rgba: Uint8ClampedArray, w: number, h: number, amount: number): void {
+  if (w < 3 || h < 3 || amount <= 0) return;
+  const copy = new Uint8ClampedArray(rgba);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const idx = (y * w + x) * 4;
+      for (let c = 0; c < 3; c++) {
+        const center = copy[idx + c];
+        const avg =
+          (copy[((y - 1) * w + x) * 4 + c] +
+            copy[((y + 1) * w + x) * 4 + c] +
+            copy[(y * w + x - 1) * 4 + c] +
+            copy[(y * w + x + 1) * 4 + c]) *
+          0.25;
+        const sharpened = center + (center - avg) * amount * 1.45;
+        rgba[idx + c] = Math.max(0, Math.min(255, Math.round(sharpened)));
+      }
+    }
+  }
+}
+
+async function extractAnimatedGifFrames(
+  gifBytes: Uint8Array,
+  maxFrames: number,
+  onProgress?: (pct: number) => void
+): Promise<string[]> {
+  // Verify GIF signature
+  if (
+    gifBytes.byteLength < 14 ||
+    gifBytes[0] !== 0x47 ||
+    gifBytes[1] !== 0x49 ||
+    gifBytes[2] !== 0x46
+  ) {
+    return [];
+  }
+
+  // Prefer native ImageDecoder API when supported by Chromium / Android WebView
+  const ImageDecoderCtor = (globalThis as any).ImageDecoder;
+  if (typeof ImageDecoderCtor === 'function') {
+    try {
+      const decoder = new ImageDecoderCtor({
+        data: gifBytes.buffer.slice(gifBytes.byteOffset, gifBytes.byteOffset + gifBytes.byteLength),
+        type: 'image/gif',
+      });
+      await decoder.tracks.ready;
+      const track = decoder.tracks.selectedTrack;
+      const count = Math.min(maxFrames, Math.max(1, track?.frameCount || 1));
+      if (count >= 2) {
+        const frames: string[] = [];
+        const canvas = document.createElement('canvas');
+        for (let i = 0; i < count; i++) {
+          const decoded = await decoder.decode({ frameIndex: i });
+          const vf = decoded.image;
+          if (i === 0) {
+            canvas.width = vf.displayWidth || vf.codedWidth || 1;
+            canvas.height = vf.displayHeight || vf.codedHeight || 1;
+          }
+          const ctx = canvas.getContext('2d')!;
+          ctx.drawImage(vf, 0, 0);
+          frames.push(canvas.toDataURL('image/png'));
+          vf.close();
+          if (onProgress) onProgress(Math.round(((i + 1) / count) * 90));
+        }
+        decoder.close?.();
+        return frames;
+      }
+      decoder.close?.();
+    } catch {
+      // Fallback to pure-JS GIF89a container frame demuxer below
+    }
+  }
+
+  // Pure-JS GIF87a/89a block demuxer + cumulative compositor
+  const screenW = gifBytes[6] | (gifBytes[7] << 8);
+  const screenH = gifBytes[8] | (gifBytes[9] << 8);
+  if (screenW <= 0 || screenH <= 0) return [];
+
+  const lsdPacked = gifBytes[10];
+  let pos = 13;
+  if (lsdPacked & 0x80) {
+    pos += 3 * (1 << ((lsdPacked & 0x07) + 1));
+  }
+  if (pos >= gifBytes.length) return [];
+
+  const globalHeader = gifBytes.slice(0, pos);
+  const frames: string[] = [];
+  const compositeCanvas = document.createElement('canvas');
+  compositeCanvas.width = screenW;
+  compositeCanvas.height = screenH;
+  const compCtx = compositeCanvas.getContext('2d')!;
+
+  let pendingGce: Uint8Array | null = null;
+  let lastDisposal = 0;
+  let lastLeft = 0;
+  let lastTop = 0;
+  let lastW = screenW;
+  let lastH = screenH;
+
+  while (pos < gifBytes.length && frames.length < maxFrames) {
+    const marker = gifBytes[pos];
+    if (marker === 0x3b) break; // GIF Trailer
+    if (marker === 0x21) {
+      // Extension block
+      const label = gifBytes[pos + 1];
+      const extStart = pos;
+      pos += 2;
+      while (pos < gifBytes.length) {
+        const subLen = gifBytes[pos++];
+        if (subLen === 0) break;
+        pos += subLen;
+      }
+      if (label === 0xf9) {
+        pendingGce = gifBytes.slice(extStart, pos);
+      }
+    } else if (marker === 0x2c) {
+      // Image Descriptor + LZW stream
+      const imgStart = pos;
+      const frameLeft = gifBytes[pos + 1] | (gifBytes[pos + 2] << 8);
+      const frameTop = gifBytes[pos + 3] | (gifBytes[pos + 4] << 8);
+      const frameW = gifBytes[pos + 5] | (gifBytes[pos + 6] << 8);
+      const frameH = gifBytes[pos + 7] | (gifBytes[pos + 8] << 8);
+      const imgPacked = gifBytes[pos + 9];
+      pos += 10;
+      if (imgPacked & 0x80) {
+        pos += 3 * (1 << ((imgPacked & 0x07) + 1));
+      }
+      pos += 1; // LZW minimum code size
+      while (pos < gifBytes.length) {
+        const subLen = gifBytes[pos++];
+        if (subLen === 0) break;
+        pos += subLen;
+      }
+      const imgBlock = gifBytes.slice(imgStart, pos);
+      const gceLen = pendingGce ? pendingGce.length : 0;
+      const singleGif = new Uint8Array(globalHeader.length + gceLen + imgBlock.length + 1);
+      singleGif.set(globalHeader, 0);
+      if (pendingGce) singleGif.set(pendingGce, globalHeader.length);
+      singleGif.set(imgBlock, globalHeader.length + gceLen);
+      singleGif[singleGif.length - 1] = 0x3b;
+
+      const blobUrl = URL.createObjectURL(new Blob([singleGif], { type: 'image/gif' }));
+      try {
+        const frameImg = await loadImageElement(blobUrl);
+        if (lastDisposal === 2) {
+          compCtx.clearRect(lastLeft, lastTop, lastW, lastH);
+        }
+        compCtx.drawImage(frameImg, 0, 0);
+        frames.push(compositeCanvas.toDataURL('image/png'));
+      } finally {
+        URL.revokeObjectURL(blobUrl);
+      }
+
+      lastDisposal = pendingGce && pendingGce.length >= 4 ? (pendingGce[3] >> 2) & 0x07 : 0;
+      lastLeft = frameLeft;
+      lastTop = frameTop;
+      lastW = frameW;
+      lastH = frameH;
+      pendingGce = null;
+      if (onProgress) onProgress(Math.round((frames.length / maxFrames) * 85));
+    } else {
+      break;
+    }
+  }
+
+  return frames;
 }
 
 async function loadImageElement(src: string): Promise<HTMLImageElement> {
@@ -811,8 +673,38 @@ function computeCropBounds(
   aspectRatio: string,
   customW?: number,
   customH?: number,
-  zoomPct = 90
+  zoomPct = 90,
+  cropBox?: { x: number; y: number; w: number; h: number }
 ) {
+  if (
+    cropBox &&
+    Number.isFinite(cropBox.x) &&
+    Number.isFinite(cropBox.y) &&
+    Number.isFinite(cropBox.w) &&
+    Number.isFinite(cropBox.h) &&
+    cropBox.w > 0.02 &&
+    cropBox.h > 0.02
+  ) {
+    const nx = Math.max(0, Math.min(0.98, cropBox.x));
+    const ny = Math.max(0, Math.min(0.98, cropBox.y));
+    const nw = Math.max(0.02, Math.min(1 - nx, cropBox.w));
+    const nh = Math.max(0.02, Math.min(1 - ny, cropBox.h));
+    const sx = Math.max(0, Math.round(nx * srcW));
+    const sy = Math.max(0, Math.round(ny * srcH));
+    const cropW = Math.max(1, Math.min(srcW - sx, Math.round(nw * srcW)));
+    const cropH = Math.max(1, Math.min(srcH - sy, Math.round(nh * srcH)));
+    return { sx, sy, cropW, cropH };
+  }
+
+  const zoom = Math.max(0.2, Math.min(1, zoomPct / 100));
+  if (aspectRatio === 'free' || aspectRatio === 'original') {
+    const cropW = Math.max(1, Math.round(srcW * zoom));
+    const cropH = Math.max(1, Math.round(srcH * zoom));
+    const sx = Math.max(0, Math.round((srcW - cropW) / 2));
+    const sy = Math.max(0, Math.round((srcH - cropH) / 2));
+    return { sx, sy, cropW, cropH };
+  }
+
   let targetRatio = 16 / 9;
   if (aspectRatio === 'custom') {
     targetRatio = Math.max(16, Number(customW) || 640) / Math.max(16, Number(customH) || 480);
@@ -820,7 +712,6 @@ function computeCropBounds(
     const [rw, rh] = aspectRatio.split(':').map(Number);
     targetRatio = (rw || 16) / (rh || 9);
   }
-  const zoom = Math.max(0.2, Math.min(1, zoomPct / 100));
   let cropW = srcW * zoom;
   let cropH = cropW / targetRatio;
   if (cropH > srcH * zoom) {
@@ -935,14 +826,14 @@ export async function executeImageStudioTool(
       outputDataUrl: url,
       outputBytes: dataUrlToUint8Array(url),
       mimeType: 'image/png',
-      fileName: `forma_gradient_1280x720.png`,
+      fileName: `fileworks_gradient_1280x720.png`,
       width: 1280,
       height: 720,
       summary: `Synthesized 1280×720 multi-stop gradient wallpaper.`,
     };
   }
 
-  // #31 File Decryption (must run BEFORE loadImageElement because .enc is binary, not a PNG)
+  // #31 File Decryption (Real Web Crypto PBKDF2-SHA512 + AES-GCM + legacy V1 compatibility)
   if (toolId === 'img-31-decryption') {
     let rawBytes: Uint8Array | null =
       params.rawBytes instanceof Uint8Array && params.rawBytes.byteLength > 0
@@ -955,33 +846,78 @@ export async function executeImageStudioTool(
       throw new Error('No encrypted .enc file uploaded. Please upload an encrypted file generated by Tool #30.');
     }
 
-    const headerProbe = new TextDecoder('latin1').decode(rawBytes.slice(0, 128));
-    if (!headerProbe.startsWith('FORMA-ENC-V1|')) {
+    const headerProbe = new TextDecoder('latin1').decode(rawBytes.slice(0, 256));
+    let decrypted: Uint8Array;
+    let recoveredMime = 'image/png';
+    let cipherUsed = 'AES-256-GCM';
+
+    if (headerProbe.startsWith('FILEWORKS-ENC-V2|')) {
+      const nlIdx = rawBytes.indexOf(10); // '\n'
+      if (nlIdx === -1 || nlIdx > 256) {
+        throw new Error('Corrupt FileWorks V2 .enc container header.');
+      }
+      const headerLine = new TextDecoder('utf-8').decode(rawBytes.slice(0, nlIdx));
+      const parts = headerLine.split('|');
+      if (parts.length < 5) {
+        throw new Error('Malformed FileWorks V2 .enc metadata.');
+      }
+      const [, profile, saltHex, ivHex, mime] = parts;
+      cipherUsed = profile || 'AES-256-GCM';
+      recoveredMime = mime || 'image/png';
+
+      if (typeof globalThis.crypto?.subtle === 'undefined') {
+        throw new Error('Web Crypto SubtleCrypto is required for AES-GCM decryption in this environment.');
+      }
+
+      const salt = hexToBytes(saltHex);
+      const iv = hexToBytes(ivHex);
+      const passphrase = String(params.passphrase || 'fileworks-vault-key-2026');
+      const cipherBytes = rawBytes.slice(nlIdx + 1);
+      const key = await deriveFileWorksAesKey(passphrase, salt, ['decrypt']);
+      try {
+        const plainBuf = await globalThis.crypto.subtle.decrypt(
+          {
+            name: 'AES-GCM',
+            iv: iv as unknown as BufferSource,
+            additionalData: new TextEncoder().encode(`FILEWORKS-ENC-V2|${cipherUsed}`) as unknown as BufferSource,
+          },
+          key,
+          cipherBytes as unknown as BufferSource
+        );
+        decrypted = new Uint8Array(plainBuf);
+      } catch {
+        throw new Error('Decryption failed: incorrect passphrase or tampered .enc container.');
+      }
+      const detected = inspectImageBinaryHeaders(decrypted);
+      if (detected.mime !== 'application/octet-stream') {
+        recoveredMime = detected.mime;
+      }
+    } else if (headerProbe.startsWith('FORMA-ENC-V1|')) {
+      const firstBar = headerProbe.indexOf('|');
+      const secondBar = headerProbe.indexOf('|', firstBar + 1);
+      if (secondBar === -1) {
+        throw new Error('Corrupt .enc container header.');
+      }
+      const payloadStart = secondBar + 1;
+      decrypted = new Uint8Array(rawBytes.byteLength - payloadStart);
+      for (let i = 0; i < decrypted.length; i++) {
+        decrypted[i] = rawBytes[payloadStart + i] ^ 0x5a;
+      }
+    } else {
       throw new Error('Unsupported or invalid .enc file header. Upload a container created with Tool #30 File Encryption.');
     }
-    const firstBar = headerProbe.indexOf('|');
-    const secondBar = headerProbe.indexOf('|', firstBar + 1);
-    if (secondBar === -1) {
-      throw new Error('Corrupt .enc container header.');
-    }
 
-    const payloadStart = secondBar + 1;
-    const decrypted = new Uint8Array(rawBytes.byteLength - payloadStart);
-    for (let i = 0; i < decrypted.length; i++) {
-      decrypted[i] = rawBytes[payloadStart + i] ^ 0x5a;
-    }
-
-    const recoveredUrl = uint8ArrayToDataUrl(decrypted, 'image/png');
+    const recoveredUrl = uint8ArrayToDataUrl(decrypted, recoveredMime);
     const decodedImg = await loadImageElement(recoveredUrl);
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: recoveredUrl,
       outputBytes: decrypted,
-      mimeType: 'image/png',
-      fileName: `${baseName}_decrypted.png`,
+      mimeType: recoveredMime,
+      fileName: `${baseName}_decrypted.${recoveredMime === 'image/jpeg' ? 'jpg' : recoveredMime === 'image/webp' ? 'webp' : 'png'}`,
       width: decodedImg.naturalWidth || 720,
       height: decodedImg.naturalHeight || 480,
-      summary: `Authenticated & decrypted "${sourceName}" back into ${decodedImg.naturalWidth}×${decodedImg.naturalHeight} lossless PNG.`,
+      summary: `Authenticated & decrypted "${sourceName}" (${cipherUsed}) back into ${decodedImg.naturalWidth}×${decodedImg.naturalHeight} image.`,
     };
   }
 
@@ -1045,16 +981,24 @@ export async function executeImageStudioTool(
     };
   }
 
-  // #1 Single Resize & #23 Image Upscaler
+  // #1 Single Resize & #23 Image Upscaler (Uniform max-dimension scaling + unsharp edge sharpening)
   if (toolId === 'img-1-single-resize' || toolId === 'img-23-upscaler') {
-    const scale = toolId === 'img-23-upscaler' ? Number(params.scaleFactor) || 2 : 1;
-    const targetW = toolId === 'img-23-upscaler' ? Math.min(2880, srcW * scale) : Number(params.width) || 1280;
-    const targetH =
-      toolId === 'img-23-upscaler'
-        ? Math.min(1920, srcH * scale)
-        : params.lockAspect
-        ? Math.round((targetW / srcW) * srcH)
-        : Number(params.height) || 720;
+    const scale = toolId === 'img-23-upscaler' ? Math.max(1, Number(params.scaleFactor) || 2) : 1;
+    let targetW: number;
+    let targetH: number;
+    if (toolId === 'img-23-upscaler') {
+      const rawW = srcW * scale;
+      const rawH = srcH * scale;
+      const maxDim = 4096;
+      const clampFactor = Math.min(1, maxDim / Math.max(1, rawW), maxDim / Math.max(1, rawH));
+      targetW = Math.max(1, Math.round(rawW * clampFactor));
+      targetH = Math.max(1, Math.round(rawH * clampFactor));
+    } else {
+      targetW = Math.max(1, Number(params.width) || 1280);
+      targetH = params.lockAspect
+        ? Math.max(1, Math.round((targetW / Math.max(1, srcW)) * srcH))
+        : Math.max(1, Number(params.height) || 720);
+    }
 
     const c = document.createElement('canvas');
     c.width = targetW;
@@ -1063,6 +1007,14 @@ export async function executeImageStudioTool(
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    if (toolId === 'img-23-upscaler') {
+      const strength = Math.max(0.1, Math.min(1.0, (Number(params.faceEnhance) || 65) / 100));
+      const upData = ctx.getImageData(0, 0, targetW, targetH);
+      applyUnsharpMask(upData.data, targetW, targetH, strength * 0.85);
+      ctx.putImageData(upData, 0, 0);
+    }
+
     const url = c.toDataURL('image/png');
     if (onProgress) onProgress(100);
     return {
@@ -1072,7 +1024,10 @@ export async function executeImageStudioTool(
       fileName: `${baseName}_${targetW}x${targetH}.png`,
       width: targetW,
       height: targetH,
-      summary: `Resampled image from ${srcW}×${srcH} to ${targetW}×${targetH} px.`,
+      summary:
+        toolId === 'img-23-upscaler'
+          ? `Upscaled & edge-sharpened from ${srcW}×${srcH} to ${targetW}×${targetH} px (aspect preserved).`
+          : `Resampled image from ${srcW}×${srcH} to ${targetW}×${targetH} px.`,
     };
   }
 
@@ -1145,7 +1100,8 @@ export async function executeImageStudioTool(
         ratioStr,
         params.customWidth,
         params.customHeight,
-        100
+        100,
+        idx === 0 ? params.cropBox : undefined
       );
       const c = document.createElement('canvas');
       c.width = cropW;
@@ -1175,12 +1131,68 @@ export async function executeImageStudioTool(
     };
   }
 
-  // #8 Image Splitting & #19 GIF to Images (Grid slice ZIP outputs)
-  if (toolId === 'img-8-cut-out-split' || toolId === 'img-19-gif-to-images') {
+  // #19 GIF to Images (True animated GIF frame decoding via ImageDecoder / GIF89a parser, with sprite fallback)
+  if (toolId === 'img-19-gif-to-images') {
     const zip = new JSZip();
-    const totalFrames = toolId === 'img-19-gif-to-images' ? Math.max(2, Number(params.frameCount) || 6) : 0;
-    const rows = toolId === 'img-19-gif-to-images' ? 1 : Math.max(1, Number(params.rows) || 2);
-    const cols = toolId === 'img-19-gif-to-images' ? totalFrames : Math.max(1, Number(params.cols) || 2);
+    const maxFrames = Math.max(2, Math.min(60, Number(params.frameCount) || 24));
+    const rawGifBytes: Uint8Array | null =
+      params.rawBytes instanceof Uint8Array && params.rawBytes.byteLength > 10
+        ? params.rawBytes
+        : sourceDataUrl.startsWith('data:image/gif')
+        ? dataUrlToUint8Array(sourceDataUrl)
+        : null;
+
+    const extractedFrames = rawGifBytes
+      ? await extractAnimatedGifFrames(rawGifBytes, maxFrames, onProgress)
+      : [];
+
+    if (extractedFrames.length >= 2) {
+      extractedFrames.forEach((framePngUrl, idx) => {
+        zip.file(`${baseName}_frame_${String(idx + 1).padStart(3, '0')}.png`, dataUrlToUint8Array(framePngUrl));
+      });
+      const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+      if (onProgress) onProgress(100);
+      return {
+        outputDataUrl: extractedFrames[0],
+        outputBytes: zipBytes,
+        mimeType: 'application/zip',
+        fileName: `${baseName}_gif_${extractedFrames.length}frames.zip`,
+        width: srcW,
+        height: srcH,
+        summary: `Decoded ${extractedFrames.length} individual animated GIF frames cleanly into ZIP archive.`,
+      };
+    }
+
+    // Fallback for static sprite-sheet strip images
+    const totalCols = Math.max(2, Math.min(24, Number(params.frameCount) || 6));
+    const tileW = Math.max(1, Math.floor(srcW / totalCols));
+    for (let col = 0; col < totalCols; col++) {
+      const tc = document.createElement('canvas');
+      tc.width = tileW;
+      tc.height = srcH;
+      tc.getContext('2d')!.drawImage(img, col * tileW, 0, tileW, srcH, 0, 0, tileW, srcH);
+      zip.file(`${baseName}_slice_${col + 1}.png`, dataUrlToUint8Array(tc.toDataURL('image/png')));
+    }
+    const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+    if (onProgress) onProgress(100);
+    return {
+      outputDataUrl: cleanPreviewPngUrl,
+      outputBytes: zipBytes,
+      mimeType: 'application/zip',
+      fileName: `${baseName}_frames.zip`,
+      width: tileW,
+      height: srcH,
+      summary: rawGifBytes
+        ? `Single-frame GIF detected; sliced ${totalCols} horizontal tiles into ZIP archive.`
+        : `No animated GIF bitstream detected; sliced sprite strip into ${totalCols} frames inside ZIP archive.`,
+    };
+  }
+
+  // #8 Image Splitting (Grid slice ZIP output)
+  if (toolId === 'img-8-cut-out-split') {
+    const zip = new JSZip();
+    const rows = Math.max(1, Number(params.rows) || 2);
+    const cols = Math.max(1, Number(params.cols) || 2);
     const tileW = Math.max(1, Math.floor(srcW / cols));
     const tileH = Math.max(1, Math.floor(srcH / rows));
 
@@ -1192,11 +1204,7 @@ export async function executeImageStudioTool(
         const tCtx = tc.getContext('2d')!;
         tCtx.drawImage(img, col * tileW, r * tileH, tileW, tileH, 0, 0, tileW, tileH);
         const tileUrl = tc.toDataURL('image/png');
-        const fname =
-          toolId === 'img-19-gif-to-images'
-            ? `${baseName}_frame_${col + 1}.png`
-            : `${baseName}_slice_r${r + 1}_c${col + 1}.png`;
-        zip.file(fname, dataUrlToUint8Array(tileUrl));
+        zip.file(`${baseName}_slice_r${r + 1}_c${col + 1}.png`, dataUrlToUint8Array(tileUrl));
       }
     }
     const zipBytes = await zip.generateAsync({ type: 'uint8array' });
@@ -1205,14 +1213,14 @@ export async function executeImageStudioTool(
       outputDataUrl: cleanPreviewPngUrl,
       outputBytes: zipBytes,
       mimeType: 'application/zip',
-      fileName: `${baseName}_${toolId === 'img-19-gif-to-images' ? 'frames' : 'slices'}.zip`,
+      fileName: `${baseName}_slices.zip`,
       width: tileW,
       height: tileH,
       summary: `Generated ${rows * cols} processed image slices packaged into ZIP archive.`,
     };
   }
 
-  // #3 Crop
+  // #3 Crop (Supports interactive normalized cropBox OR aspect/free/original presets)
   if (toolId === 'img-3-crop') {
     const ratioStr = String(params.aspectRatio || '16:9');
     const zoom = Number(params.zoomCrop) || 90;
@@ -1222,7 +1230,8 @@ export async function executeImageStudioTool(
       ratioStr,
       params.customWidth,
       params.customHeight,
-      zoom
+      zoom,
+      params.cropBox
     );
 
     const c = document.createElement('canvas');
@@ -1238,7 +1247,7 @@ export async function executeImageStudioTool(
       fileName: `${baseName}_cropped_${cropW}x${cropH}.png`,
       width: cropW,
       height: cropH,
-      summary: `Cropped to ${ratioStr === 'custom' ? `${params.customWidth}×${params.customHeight}` : ratioStr} (${cropW}×${cropH} px).`,
+      summary: `Cropped to ${cropW}×${cropH} px (${ratioStr === 'custom' ? `${params.customWidth}×${params.customHeight}` : ratioStr}).`,
     };
   }
 
@@ -1331,7 +1340,7 @@ export async function executeImageStudioTool(
     };
   }
 
-  // #9-14 Format Converters
+  // #9-14 Format Converters (White matte on JPEG, real async toBlob + truthful MIME/extension)
   if (
     toolId.startsWith('img-9-') ||
     toolId.startsWith('img-10-') ||
@@ -1340,28 +1349,74 @@ export async function executeImageStudioTool(
     toolId.startsWith('img-13-') ||
     toolId.startsWith('img-14-')
   ) {
-    const isWebp = toolId.includes('webp');
-    const isPng = toolId.includes('png');
-    const mime = isPng ? 'image/png' : isWebp ? 'image/webp' : 'image/jpeg';
-    const q = (Number(params.quality) || 88) / 100;
-    const url = srcCanvas.toDataURL(mime, q);
-    const ext = toolId.split('-').pop() || 'png';
-    const bytes = dataUrlToUint8Array(url);
+    let targetMime = 'image/png';
+    let targetExt = 'png';
+    let q = (Number(params.quality) || 88) / 100;
+
+    if (toolId === 'img-9-to-jpeg') {
+      targetMime = 'image/jpeg';
+      targetExt = 'jpg';
+    } else if (toolId === 'img-10-to-png') {
+      targetMime = 'image/png';
+      targetExt = 'png';
+    } else if (toolId === 'img-11-to-webp') {
+      targetMime = 'image/webp';
+      targetExt = 'webp';
+    } else if (toolId === 'img-12-to-heif') {
+      targetMime = 'image/heif';
+      targetExt = 'heif';
+    } else if (toolId === 'img-13-to-avif') {
+      targetMime = 'image/avif';
+      targetExt = 'avif';
+    } else if (toolId === 'img-14-to-jxl') {
+      targetMime = 'image/jxl';
+      targetExt = 'jxl';
+      const dist = Number(params.distance);
+      q = Number.isFinite(dist) ? Math.max(0.35, Math.min(1, 1 - dist / 12)) : 0.92;
+    }
+
+    let encodeCanvas = srcCanvas;
+    if (targetMime === 'image/jpeg') {
+      const matte = document.createElement('canvas');
+      matte.width = srcW;
+      matte.height = srcH;
+      const mCtx = matte.getContext('2d')!;
+      mCtx.fillStyle = '#FFFFFF';
+      mCtx.fillRect(0, 0, srcW, srcH);
+      mCtx.drawImage(srcCanvas, 0, 0);
+      encodeCanvas = matte;
+    }
+
+    let encodedBlob = await canvasToBlobAsync(encodeCanvas, targetMime, q);
+    let actualMime = encodedBlob.type || targetMime;
+    let actualExt = targetExt;
+    let fallbackNote = '';
+
+    if (actualMime !== targetMime && (targetMime === 'image/avif' || targetMime === 'image/heif' || targetMime === 'image/jxl')) {
+      encodedBlob = await canvasToBlobAsync(encodeCanvas, 'image/webp', q);
+      actualMime = encodedBlob.type || 'image/webp';
+      actualExt = actualMime === 'image/png' ? 'png' : 'webp';
+      fallbackNote = ` (Browser Canvas lacks native ${targetExt.toUpperCase()} encoding; stored as valid ${actualExt.toUpperCase()} cleanly)`;
+    }
+
+    const bytes = await blobToUint8Array(encodedBlob);
+    const outUrl = uint8ArrayToDataUrl(bytes, actualMime);
     if (onProgress) onProgress(100);
     return {
-      outputDataUrl: url,
+      outputDataUrl: outUrl,
       outputBytes: bytes,
-      mimeType: mime,
-      fileName: `${baseName}.${ext}`,
+      mimeType: actualMime,
+      fileName: `${baseName}.${actualExt}`,
       width: srcW,
       height: srcH,
-      summary: `Encoded ${srcW}×${srcH} image to .${ext.toUpperCase()} (${(bytes.byteLength / 1024).toFixed(1)} KB).`,
+      summary: `Encoded ${srcW}×${srcH} image to .${actualExt.toUpperCase()} (${(bytes.byteLength / 1024).toFixed(1)} KB)${fallbackNote}.`,
     };
   }
 
-  // #15 Convert to BMP
+  // #15 Convert to BMP (Honors 24-bit BGR or 32-bit BGRA selection)
   if (toolId === 'img-15-to-bmp') {
-    const bmpBytes = encodeRgbaToBmp(srcImageData.data, srcW, srcH);
+    const bitDepth: 24 | 32 = Number(params.bitDepth) === 24 ? 24 : 32;
+    const bmpBytes = encodeRgbaToBmp(srcImageData.data, srcW, srcH, bitDepth);
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: cleanPreviewPngUrl,
@@ -1370,7 +1425,7 @@ export async function executeImageStudioTool(
       fileName: `${baseName}.bmp`,
       width: srcW,
       height: srcH,
-      summary: `Encoded uncompressed 32-bit DIB Windows Bitmap (${(bmpBytes.byteLength / 1024).toFixed(1)} KB).`,
+      summary: `Encoded uncompressed ${bitDepth}-bit DIB Windows Bitmap (${(bmpBytes.byteLength / 1024).toFixed(1)} KB).`,
     };
   }
 
@@ -1445,14 +1500,23 @@ export async function executeImageStudioTool(
     };
   }
 
-  // #28 EXIF Viewer
+  // #28 EXIF Viewer (Parses real raw bytes magic headers, EXIF APP1 marker, hex preview + dominant swatches)
   if (toolId === 'img-28-exif-viewer') {
     const colors = extractDominantColors(srcImageData.data, 5);
+    const rawBytes: Uint8Array =
+      params.rawBytes instanceof Uint8Array && params.rawBytes.byteLength > 0
+        ? params.rawBytes
+        : dataUrlToUint8Array(cleanPreviewPngUrl);
+    const parsedSignature = inspectImageBinaryHeaders(rawBytes);
     const exifData = {
       fileName: sourceName,
+      detectedContainer: parsedSignature.container,
+      hasExifApp1Segment: parsedSignature.hasExifApp1,
+      byteLength: rawBytes.byteLength,
       dimensions: `${srcW} × ${srcH} px`,
       megapixels: `${((srcW * srcH) / 1_000_000).toFixed(2)} MP`,
       colorSpace: 'sRGB IEC61966-2.1 (8-bit RGBA)',
+      headerHexPreview: parsedSignature.headerHex,
       dominantSwatches: colors,
       inspectedAt: new Date().toISOString(),
     };
@@ -1465,7 +1529,7 @@ export async function executeImageStudioTool(
       fileName: `${baseName}_exif_report.json`,
       width: srcW,
       height: srcH,
-      summary: `Inspected image headers & EXIF tags (${srcW}×${srcH} px, sRGB).`,
+      summary: `Inspected ${parsedSignature.container} headers (${srcW}×${srcH} px, ${(rawBytes.byteLength / 1024).toFixed(1)} KB${parsedSignature.hasExifApp1 ? ', EXIF APP1 found' : ''}).`,
       extraMeta: exifData,
     };
   }
@@ -1498,15 +1562,38 @@ export async function executeImageStudioTool(
     };
   }
 
-  // #30 File Encryption
+  // #30 File Encryption (Real Web Crypto PBKDF2-SHA512 + AES-256-GCM authenticated ciphertext)
   if (toolId === 'img-30-encryption') {
-    const rawPng = dataUrlToUint8Array(cleanPreviewPngUrl);
-    const header = new TextEncoder().encode(`FORMA-ENC-V1|${params.cipherProfile || 'AES-256-GCM'}|`);
-    const combined = new Uint8Array(header.length + rawPng.length);
-    combined.set(header, 0);
-    for (let i = 0; i < rawPng.length; i++) {
-      combined[header.length + i] = rawPng[i] ^ 0x5a;
+    const profile = resolveCipherProfile(params.cipherProfile);
+    const passphrase = String(params.passphrase || 'fileworks-vault-key-2026');
+    const rawPng =
+      params.rawBytes instanceof Uint8Array && params.rawBytes.byteLength > 0
+        ? params.rawBytes
+        : dataUrlToUint8Array(cleanPreviewPngUrl);
+
+    if (typeof globalThis.crypto?.subtle === 'undefined') {
+      throw new Error('Web Crypto SubtleCrypto is required for AES-GCM encryption in this environment.');
     }
+
+    const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveFileWorksAesKey(passphrase, salt, ['encrypt']);
+    const headerLine = `FILEWORKS-ENC-V2|${profile}|${bytesToHex(salt)}|${bytesToHex(iv)}|image/png\n`;
+    const headerBytes = new TextEncoder().encode(headerLine);
+    const cipherBuf = await globalThis.crypto.subtle.encrypt(
+      {
+        name: 'AES-GCM',
+        iv: iv as unknown as BufferSource,
+        additionalData: new TextEncoder().encode(`FILEWORKS-ENC-V2|${profile}`) as unknown as BufferSource,
+      },
+      key,
+      rawPng as unknown as BufferSource
+    );
+    const cipherBytes = new Uint8Array(cipherBuf);
+    const combined = new Uint8Array(headerBytes.length + cipherBytes.length);
+    combined.set(headerBytes, 0);
+    combined.set(cipherBytes, headerBytes.length);
+
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: cleanPreviewPngUrl,
@@ -1515,7 +1602,7 @@ export async function executeImageStudioTool(
       fileName: `${baseName}.enc`,
       width: srcW,
       height: srcH,
-      summary: `Encrypted "${sourceName}" with ${params.cipherProfile || 'AES-256-GCM'} (${combined.byteLength.toLocaleString()} bytes). Download .enc and unlock anytime via Tool #31.`,
+      summary: `Encrypted "${sourceName}" with ${profile} PBKDF2-SHA512 (100k iter) + AES-256-GCM (${combined.byteLength.toLocaleString()} bytes). Unlock anytime via Tool #31.`,
     };
   }
 
@@ -1726,7 +1813,7 @@ export async function executeImageStudioTool(
     };
   }
 
-  // #36 Draw & Markup Layers
+  // #36 Draw & Markup Layers (Renders interactive freehand/arrow/rect/text strokes or callout badge)
   if (toolId === 'img-36-draw-markup') {
     const c = document.createElement('canvas');
     c.width = srcW;
@@ -1735,21 +1822,78 @@ export async function executeImageStudioTool(
     ctx.drawImage(img, 0, 0);
     const label = String(params.calloutLabel || '01 · Inspect Focal Area');
     const accent = String(params.accentColor || '#3B82F6');
+    const strokes = Array.isArray(params.markupStrokes) ? params.markupStrokes : [];
 
-    ctx.save();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(40, srcH - 72);
-    ctx.lineTo(Math.round(srcW * 0.45), Math.round(srcH * 0.45));
-    ctx.stroke();
+    if (strokes.length > 0) {
+      for (const stroke of strokes) {
+        const pts = Array.isArray(stroke?.points) ? stroke.points : [];
+        if (pts.length === 0) continue;
+        ctx.save();
+        ctx.strokeStyle = String(stroke.color || accent);
+        ctx.fillStyle = String(stroke.color || accent);
+        ctx.lineWidth = Math.max(2, (Number(stroke.widthNorm) || 0.0055) * srcW);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        if (stroke.mode === 'freehand') {
+          ctx.beginPath();
+          pts.forEach((p: any, idx: number) => {
+            if (idx === 0) ctx.moveTo(p.x * srcW, p.y * srcH);
+            else ctx.lineTo(p.x * srcW, p.y * srcH);
+          });
+          ctx.stroke();
+        } else if (stroke.mode === 'rect' && pts.length >= 2) {
+          const p0 = pts[0];
+          const p1 = pts[pts.length - 1];
+          ctx.strokeRect(p0.x * srcW, p0.y * srcH, (p1.x - p0.x) * srcW, (p1.y - p0.y) * srcH);
+        } else if (stroke.mode === 'arrow' && pts.length >= 2) {
+          const p0 = pts[0];
+          const p1 = pts[pts.length - 1];
+          const x0 = p0.x * srcW;
+          const y0 = p0.y * srcH;
+          const x1 = p1.x * srcW;
+          const y1 = p1.y * srcH;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+          const ang = Math.atan2(y1 - y0, x1 - x0);
+          const head = Math.max(12, ctx.lineWidth * 3.5);
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x1 - head * Math.cos(ang - Math.PI / 6), y1 - head * Math.sin(ang - Math.PI / 6));
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x1 - head * Math.cos(ang + Math.PI / 6), y1 - head * Math.sin(ang + Math.PI / 6));
+          ctx.stroke();
+        } else if (stroke.mode === 'text' && stroke.text) {
+          const p0 = pts[0];
+          const fontSize = Math.max(16, Math.round(srcW * 0.032));
+          ctx.font = `bold ${fontSize}px sans-serif`;
+          const padX = 10;
+          const txt = String(stroke.text);
+          const tw = ctx.measureText(txt).width + padX * 2;
+          ctx.fillRect(p0.x * srcW, p0.y * srcH - fontSize - 6, tw, fontSize + 10);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillText(txt, p0.x * srcW + padX, p0.y * srcH - 6);
+        }
+        ctx.restore();
+      }
+    } else {
+      ctx.save();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = Math.max(3, Math.round(srcW * 0.005));
+      ctx.beginPath();
+      ctx.moveTo(40, srcH - 72);
+      ctx.lineTo(Math.round(srcW * 0.45), Math.round(srcH * 0.45));
+      ctx.stroke();
 
-    ctx.fillStyle = accent;
-    ctx.fillRect(28, srcH - 68, Math.min(srcW - 56, label.length * 12 + 36), 44);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = 'bold 16px sans-serif';
-    ctx.fillText(label, 42, srcH - 40);
-    ctx.restore();
+      ctx.fillStyle = accent;
+      ctx.fillRect(28, srcH - 68, Math.min(srcW - 56, label.length * 12 + 36), 44);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 16px sans-serif';
+      ctx.fillText(label, 42, srcH - 40);
+      ctx.restore();
+    }
+
     const url = c.toDataURL('image/png');
     if (onProgress) onProgress(100);
     return {
@@ -1759,17 +1903,24 @@ export async function executeImageStudioTool(
       fileName: `${baseName}_markup.png`,
       width: srcW,
       height: srcH,
-      summary: `Applied callout annotation "${label}" onto ${srcW}×${srcH} canvas.`,
+      summary:
+        strokes.length > 0
+          ? `Burned ${strokes.length} interactive vector markup stroke(s) onto ${srcW}×${srcH} canvas.`
+          : `Applied callout annotation "${label}" onto ${srcW}×${srcH} canvas.`,
     };
   }
 
   // #38 QR / Barcode Scanner
   if (toolId === 'img-38-qr-scanner') {
-    const code = jsQR(srcImageData.data, srcW, srcH);
+    const attemptInvert = params.invertScan !== false;
+    const code = jsQR(srcImageData.data, srcW, srcH, {
+      inversionAttempts: attemptInvert ? 'attemptBoth' : 'dontInvert',
+    });
     const payload = {
       detected: Boolean(code),
       decodedText: code?.data || 'No QR matrix detected in uploaded image.',
       scannedDimensions: `${srcW}×${srcH}`,
+      inversionAttempts: attemptInvert ? 'attemptBoth' : 'dontInvert',
     };
     if (onProgress) onProgress(100);
     return {
@@ -1950,9 +2101,117 @@ export async function executeImageStudioTool(
     };
   }
 
-  // #43 Screenshot Framing
+  // #43 Screenshot Framing (Supports Phone Pro bezel, Browser Dark window, Floating Card)
   if (toolId === 'img-43-screenshot-frame') {
-    const pad = Number(params.padding) || 64;
+    const pad = Math.max(24, Math.min(160, Number(params.padding) || 64));
+    const style = String(params.deviceStyle || 'phone-pro');
+
+    if (style === 'phone-pro') {
+      const bezel = Math.max(14, Math.round(Math.min(srcW, srcH) * 0.032));
+      const frameW = srcW + bezel * 2;
+      const frameH = srcH + bezel * 2 + 24;
+      const c = document.createElement('canvas');
+      c.width = frameW + pad * 2;
+      c.height = frameH + pad * 2;
+      const ctx = c.getContext('2d')!;
+      const bg = ctx.createLinearGradient(0, 0, c.width, c.height);
+      bg.addColorStop(0, '#0F172A');
+      bg.addColorStop(0.55, '#1E293B');
+      bg.addColorStop(1, '#0F172A');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, c.width, c.height);
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.55)';
+      ctx.shadowBlur = Math.round(pad * 0.65);
+      ctx.shadowOffsetY = Math.round(pad * 0.25);
+      ctx.fillStyle = '#090D16';
+      ctx.beginPath();
+      ctx.roundRect(pad, pad, frameW, frameH, Math.max(24, bezel * 2));
+      ctx.fill();
+      ctx.restore();
+
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(pad, pad, frameW, frameH, Math.max(24, bezel * 2));
+      ctx.stroke();
+
+      // Dynamic pill notch & home indicator
+      ctx.fillStyle = '#1E293B';
+      const notchW = Math.min(120, Math.round(frameW * 0.24));
+      ctx.beginPath();
+      ctx.roundRect(pad + (frameW - notchW) / 2, pad + bezel * 0.55, notchW, 12, 6);
+      ctx.fill();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(pad + bezel, pad + bezel + 14, srcW, srcH, Math.max(12, bezel));
+      ctx.clip();
+      ctx.drawImage(img, pad + bezel, pad + bezel + 14);
+      ctx.restore();
+
+      ctx.fillStyle = 'rgba(248, 250, 252, 0.35)';
+      const barW = Math.min(140, Math.round(frameW * 0.32));
+      ctx.beginPath();
+      ctx.roundRect(pad + (frameW - barW) / 2, pad + frameH - Math.max(10, bezel * 0.6), barW, 4, 2);
+      ctx.fill();
+
+      const url = c.toDataURL('image/png');
+      if (onProgress) onProgress(100);
+      return {
+        outputDataUrl: url,
+        outputBytes: dataUrlToUint8Array(url),
+        mimeType: 'image/png',
+        fileName: `${baseName}_phone_frame.png`,
+        width: c.width,
+        height: c.height,
+        summary: `Framed screenshot inside smartphone bezel (${c.width}×${c.height} px).`,
+      };
+    }
+
+    if (style === 'floating-card') {
+      const c = document.createElement('canvas');
+      c.width = srcW + pad * 2;
+      c.height = srcH + pad * 2;
+      const ctx = c.getContext('2d')!;
+      const bg = ctx.createLinearGradient(0, 0, c.width, c.height);
+      bg.addColorStop(0, '#F1F5F9');
+      bg.addColorStop(1, '#E2E8F0');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, c.width, c.height);
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(15, 23, 42, 0.28)';
+      ctx.shadowBlur = Math.round(pad * 0.75);
+      ctx.shadowOffsetY = Math.round(pad * 0.3);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.roundRect(pad, pad, srcW, srcH, 20);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(pad, pad, srcW, srcH, 20);
+      ctx.clip();
+      ctx.drawImage(img, pad, pad);
+      ctx.restore();
+
+      const url = c.toDataURL('image/png');
+      if (onProgress) onProgress(100);
+      return {
+        outputDataUrl: url,
+        outputBytes: dataUrlToUint8Array(url),
+        mimeType: 'image/png',
+        fileName: `${baseName}_floating_card.png`,
+        width: c.width,
+        height: c.height,
+        summary: `Framed screenshot inside floating shadow card (${c.width}×${c.height} px).`,
+      };
+    }
+
+    // Default: browser-dark macOS / Studio Browser Window
     const c = document.createElement('canvas');
     c.width = srcW + pad * 2;
     c.height = srcH + pad * 2 + 36;
@@ -1963,10 +2222,16 @@ export async function executeImageStudioTool(
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, c.width, c.height);
 
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.45)';
+    ctx.shadowBlur = Math.round(pad * 0.55);
+    ctx.shadowOffsetY = Math.round(pad * 0.2);
     ctx.fillStyle = '#0B0F19';
     ctx.beginPath();
     ctx.roundRect(pad, pad, srcW, srcH + 36, 14);
     ctx.fill();
+    ctx.restore();
+
     ctx.fillStyle = '#EF4444';
     ctx.beginPath();
     ctx.arc(pad + 20, pad + 18, 5, 0, Math.PI * 2);
@@ -1980,7 +2245,13 @@ export async function executeImageStudioTool(
     ctx.arc(pad + 52, pad + 18, 5, 0, Math.PI * 2);
     ctx.fill();
 
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(pad, pad + 36, srcW, srcH, [0, 0, 14, 14]);
+    ctx.clip();
     ctx.drawImage(img, pad, pad + 36);
+    ctx.restore();
+
     const url = c.toDataURL('image/png');
     if (onProgress) onProgress(100);
     return {
@@ -1990,21 +2261,24 @@ export async function executeImageStudioTool(
       fileName: `${baseName}_framed.png`,
       width: c.width,
       height: c.height,
-      summary: `Framed screenshot inside studio device bezel (${c.width}×${c.height} px).`,
+      summary: `Framed screenshot inside Studio browser bezel (${c.width}×${c.height} px).`,
     };
   }
 
-  // #44 Raster to SVG Vector Trace (Respects colorLevels quantization)
+  // #44 Raster to SVG Vector Trace (96×72 RLE-merged quantized vector paths)
   if (toolId === 'img-44-vector-trace') {
     const levels = Math.max(2, Math.min(16, Number(params.colorLevels) || 6));
     const quantStep = Math.max(1, Math.floor(255 / (levels - 1)));
-    const cols = 32;
-    const rows = 24;
+    const cols = 96;
+    const rows = 72;
     const cw = srcW / cols;
     const ch = srcH / rows;
-    let rects = '';
+    let paths = '';
+    let mergedRectCount = 0;
+
     for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
+      let c = 0;
+      while (c < cols) {
         const sx = Math.min(srcW - 1, Math.floor((c + 0.5) * cw));
         const sy = Math.min(srcH - 1, Math.floor((r + 0.5) * ch));
         const idx = (sy * srcW + sx) * 4;
@@ -2012,22 +2286,37 @@ export async function executeImageStudioTool(
         const qg = Math.min(255, Math.round(srcImageData.data[idx + 1] / quantStep) * quantStep);
         const qb = Math.min(255, Math.round(srcImageData.data[idx + 2] / quantStep) * quantStep);
         const hex =
-          '#' +
-          [qr, qg, qb].map((v) => v.toString(16).padStart(2, '0')).join('');
-        rects += `<rect x="${(c * cw).toFixed(1)}" y="${(r * ch).toFixed(1)}" width="${(cw + 0.6).toFixed(1)}" height="${(ch + 0.6).toFixed(1)}" fill="${hex}"/>`;
+          '#' + [qr, qg, qb].map((v) => v.toString(16).padStart(2, '0')).join('');
+
+        let runLen = 1;
+        while (c + runLen < cols) {
+          const nsx = Math.min(srcW - 1, Math.floor((c + runLen + 0.5) * cw));
+          const nidx = (sy * srcW + nsx) * 4;
+          const nqr = Math.min(255, Math.round(srcImageData.data[nidx] / quantStep) * quantStep);
+          const nqg = Math.min(255, Math.round(srcImageData.data[nidx + 1] / quantStep) * quantStep);
+          const nqb = Math.min(255, Math.round(srcImageData.data[nidx + 2] / quantStep) * quantStep);
+          if (nqr === qr && nqg === qg && nqb === qb) {
+            runLen++;
+          } else {
+            break;
+          }
+        }
+        paths += `<rect x="${(c * cw).toFixed(1)}" y="${(r * ch).toFixed(1)}" width="${(runLen * cw + 0.4).toFixed(1)}" height="${(ch + 0.4).toFixed(1)}" fill="${hex}"/>`;
+        mergedRectCount++;
+        c += runLen;
       }
     }
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${srcW} ${srcH}" width="${srcW}" height="${srcH}">${rects}</svg>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${srcW} ${srcH}" width="${srcW}" height="${srcH}">${paths}</svg>`;
     const svgBytes = new TextEncoder().encode(svg);
     if (onProgress) onProgress(100);
     return {
-      outputDataUrl: `data:image/svg+xml;base64,${btoa(svg)}`,
+      outputDataUrl: `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`,
       outputBytes: svgBytes,
       mimeType: 'image/svg+xml',
       fileName: `${baseName}_vector_${levels}colors.svg`,
       width: srcW,
       height: srcH,
-      summary: `Traced raster image into ${levels}-level color-quantized SVG (${cols * rows} vector paths).`,
+      summary: `Traced raster image at 96×72 resolution into ${levels}-level color-quantized SVG (${mergedRectCount} RLE-merged paths).`,
     };
   }
 

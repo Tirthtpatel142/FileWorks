@@ -121,40 +121,40 @@ export async function analyzeDroppedFilesForRecommendations(
   if (primaryKind === 'pdf') {
     if (pdfCount > 1) {
       pushIfFound(findPdf('pdf-1-merge'), 'Best Multi-PDF Match', `Combine all ${pdfCount} uploaded PDFs in order.`);
-      pushIfFound(findPdf('pdf-10-compress'), 'Batch Size Reduce', 'Shrink combined file size directly on-device.');
-      pushIfFound(findPdf('pdf-35-bates'), 'Legal Indexing', 'Apply consecutive Bates numbering across PDFs.');
-      pushIfFound(findPdf('pdf-17-pdf-to-pdfa'), 'Archival Standard', 'Convert documents to archival ISO PDF/A.');
+      pushIfFound(findPdf('pdf-46-compress'), 'Batch Size Reduce', 'Shrink combined file size directly on-device.');
+      pushIfFound(findPdf('pdf-43-bates'), 'Legal Indexing', 'Apply consecutive Bates numbering across PDFs.');
+      pushIfFound(findPdf('pdf-22-to-pdfa'), 'Archival Standard', 'Convert documents to archival ISO PDF/A.');
     } else {
       const pages = details[0]?.pageCount || 1;
-      pushIfFound(findPdf('pdf-10-compress'), 'Optimize Size', 'Reduce document weight cleanly in browser.');
+      pushIfFound(findPdf('pdf-46-compress'), 'Optimize Size', 'Reduce document weight cleanly in browser.');
       if (pages > 1) {
         pushIfFound(findPdf('pdf-2-split'), `${pages} Pages Detected`, 'Extract page ranges or burst pages into individual files.');
       }
-      pushIfFound(findPdf('pdf-20-pdf-to-png'), 'Raster Export', 'Render crisp PNG page snapshots in-browser.');
-      pushIfFound(findPdf('pdf-34-watermark'), 'Stamp & Protect', 'Add diagonal custom watermark across pages.');
-      pushIfFound(findPdf('pdf-26-sanitize'), 'Privacy Clean', 'Strip author metadata, annotations, and hidden scripts.');
-      pushIfFound(findPdf('pdf-29-sign'), 'Sign Document', 'Apply digital signature stamp onto PDF pages.');
+      pushIfFound(findPdf('pdf-16-to-image'), 'Raster Export', 'Render crisp PNG page snapshots in-browser.');
+      pushIfFound(findPdf('pdf-34-add-watermark'), 'Stamp & Protect', 'Add diagonal custom watermark across pages.');
+      pushIfFound(findPdf('pdf-39-sanitize'), 'Privacy Clean', 'Strip author metadata, annotations, and hidden scripts.');
+      pushIfFound(findPdf('pdf-36-digital-sign'), 'Sign Document', 'Apply digital signature stamp onto PDF pages.');
     }
   } else if (primaryKind === 'image') {
     if (imgCount > 1) {
-      pushIfFound(findImg('img-15-collage'), `${imgCount} Images Match`, 'Arrange dropped images into a balanced grid collage.');
-      pushIfFound(findImg('img-18-images-to-pdf'), 'Multi-Page PDF', 'Compile all dropped images into a crisp PDF document.');
+      pushIfFound(findImg('img-33-collage'), `${imgCount} Images Match`, 'Arrange dropped images into a balanced grid collage.');
+      pushIfFound(findImg('img-18-to-pdf'), 'Multi-Page PDF', 'Compile all dropped images into a crisp PDF document.');
       pushIfFound(findImg('img-42-compare-slider'), 'Side-by-Side Diff', 'Compare two uploaded images with draggable split curtain.');
-      pushIfFound(findImg('img-4-compress'), 'Batch Optimize', 'Compress images for web delivery locally.');
+      pushIfFound(findImg('img-7-resize-bytes'), 'Target Size', 'Optimize images under exact KB budget locally.');
     } else {
-      pushIfFound(findImg('img-1-resize'), 'Dimensions', `Resize or resample (${details[0]?.dimensions || 'Image'}).`);
-      pushIfFound(findImg('img-4-compress'), 'Web Optimize', 'Reduce byte footprint with quality preview.');
+      pushIfFound(findImg('img-1-single-resize'), 'Dimensions', `Resize or resample (${details[0]?.dimensions || 'Image'}).`);
+      pushIfFound(findImg('img-7-resize-bytes'), 'Web Optimize', 'Reduce byte footprint under target KB budget.');
       pushIfFound(findImg('img-48-color-correction'), '312 LUT Presets', 'Apply studio color grading filters with instant compare.');
-      pushIfFound(findImg('img-17-convert-format'), 'Convert Format', 'Export seamlessly to WebP, PNG, JPEG, or AVIF.');
-      pushIfFound(findImg('img-39-eyedropper'), 'Color Swatches', 'Sample dominant palette HEX/RGB swatches interactively.');
-      pushIfFound(findImg('img-38-exif-viewer'), 'EXIF Audit', 'Inspect embedded camera & chunk metadata.');
+      pushIfFound(findImg('img-11-to-webp'), 'Convert Format', 'Export seamlessly to WebP, PNG, JPEG, or AVIF.');
+      pushIfFound(findImg('img-39-color-picker'), 'Color Swatches', 'Sample dominant palette HEX/RGB swatches interactively.');
+      pushIfFound(findImg('img-28-exif-viewer'), 'EXIF Audit', 'Inspect embedded camera & chunk metadata.');
     }
   } else if (primaryKind === 'mixed') {
-    pushIfFound(findPdf('pdf-18-images-to-pdf') || findImg('img-18-images-to-pdf'), 'Unified Bundle', 'Compile images into PDF workflow cleanly.');
+    pushIfFound(findPdf('pdf-26-image-to-pdf') || findImg('img-18-to-pdf'), 'Unified Bundle', 'Compile images into PDF workflow cleanly.');
     pushIfFound(findPdf('pdf-1-merge'), 'Document Studio', 'Open PDF Workbench with detected files.');
-    pushIfFound(findImg('img-1-resize'), 'Image Studio', 'Open Image Studio workbench.');
+    pushIfFound(findImg('img-1-single-resize'), 'Image Studio', 'Open Image Studio workbench.');
   } else {
-    pushIfFound(findPdf('pdf-25-text-to-pdf') || findPdf('pdf-24-html-to-pdf'), 'Document Convert', 'Turn text/code files into clean formatted PDF.');
+    pushIfFound(findPdf('pdf-30-text-to-pdf') || findPdf('pdf-27-html-to-pdf'), 'Document Convert', 'Turn text/code files into clean formatted PDF.');
     pushIfFound(findPdf('pdf-21-to-markdown'), 'Markdown Tool', 'Work with structured Markdown documents.');
   }
 
@@ -226,8 +226,8 @@ export async function runPreFlightAudit(
         label: 'Active PDF Scripts / OpenAction Triggers',
         detail: `Detected ${hasJs ? '/JavaScript ' : ''}${hasOpenAction ? '/OpenAction' : ''} markers in raw object stream.`,
         severity: 'high',
-        remediationToolId: 'pdf-26-sanitize',
-        remediationLabel: 'Fix with #26 Sanitize PDF',
+        remediationToolId: 'pdf-39-sanitize',
+        remediationLabel: 'Fix with #39 Sanitize PDF',
       });
     } else {
       findings.push({
@@ -245,8 +245,8 @@ export async function runPreFlightAudit(
         label: 'Embedded Attachment Stream Present',
         detail: 'Document contains /EmbeddedFiles stream.',
         severity: 'medium',
-        remediationToolId: 'pdf-26-sanitize',
-        remediationLabel: 'Strip with #26 Sanitize',
+        remediationToolId: 'pdf-39-sanitize',
+        remediationLabel: 'Strip with #39 Sanitize',
       });
     }
 
@@ -257,8 +257,8 @@ export async function runPreFlightAudit(
         label: 'Password / Permissions Lock Detected',
         detail: 'File carries an /Encrypt dictionary.',
         severity: 'medium',
-        remediationToolId: 'pdf-40-decrypt',
-        remediationLabel: 'Unlock in #40 Decrypt',
+        remediationToolId: 'pdf-32-decrypt',
+        remediationLabel: 'Unlock in #32 Decrypt',
       });
     }
 
@@ -283,8 +283,8 @@ export async function runPreFlightAudit(
             label: 'Mixed Page Dimensions',
             detail: 'Document mixes multiple page dimensions across sheets.',
             severity: 'medium',
-            remediationToolId: 'pdf-11-resize',
-            remediationLabel: 'Normalize in #11 Resize',
+            remediationToolId: 'pdf-62-resize-pages',
+            remediationLabel: 'Normalize in #62 Resize',
           });
         }
       }
@@ -302,8 +302,8 @@ export async function runPreFlightAudit(
           label: 'Document Metadata Disclosure',
           detail: `Embedded identity tags found (${leakedMeta.join(' · ')}).`,
           severity: 'medium',
-          remediationToolId: 'pdf-26-sanitize',
-          remediationLabel: 'Clean in #26 Sanitize',
+          remediationToolId: 'pdf-39-sanitize',
+          remediationLabel: 'Clean in #39 Sanitize',
         });
       } else {
         findings.push({
@@ -323,8 +323,8 @@ export async function runPreFlightAudit(
             label: `${fieldCount} Interactive AcroForm Field(s)`,
             detail: 'Form inputs remain editable unless flattened before distribution.',
             severity: 'medium',
-            remediationToolId: 'pdf-32-flatten',
-            remediationLabel: 'Flatten in #32',
+            remediationToolId: 'pdf-51-flatten',
+            remediationLabel: 'Flatten in #51',
           });
         }
       } catch {
@@ -358,8 +358,8 @@ export async function runPreFlightAudit(
         label: 'EXIF / XMP / Text Chunks Detected',
         detail: 'Image header carries embedded device/camera or editing tags.',
         severity: 'medium',
-        remediationToolId: 'img-38-exif-viewer',
-        remediationLabel: 'Inspect/Strip in #38 EXIF',
+        remediationToolId: 'img-28-exif-viewer',
+        remediationLabel: 'Inspect/Strip in #28 EXIF',
       });
     } else {
       findings.push({
@@ -377,8 +377,8 @@ export async function runPreFlightAudit(
         label: 'Heavy Uncompressed Payload',
         detail: `File exceeds 2.5 MB (${(bytes.byteLength / (1024 * 1024)).toFixed(2)} MB). Converting/compressing saves bandwidth.`,
         severity: 'medium',
-        remediationToolId: 'img-4-compress',
-        remediationLabel: 'Optimize in #4 Compress',
+        remediationToolId: 'img-7-resize-bytes',
+        remediationLabel: 'Optimize in #7 Target KB',
       });
     } else {
       findings.push({
