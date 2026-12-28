@@ -986,8 +986,8 @@ export const LiquidOptionPillGroup: React.FC<{
     <div className="flex flex-wrap gap-1 p-1 glass-well rounded-2xl relative">
       {options.map((opt) => {
         const isActive = opt.value === value;
-        // Trim overly verbose parenthetical notes so compact pill labels stay crisp without wrapping
-        const conciseLabel = opt.label.replace(/\s*\([^)]*\)/g, '').trim() || opt.label;
+        // Preserve short units/symbols such as (,), (2×2 in), (KB); trim only verbose parenthetical notes (>16 chars)
+        const conciseLabel = opt.label.replace(/\s*\([^)]{17,}\)/g, '').trim() || opt.label;
         return (
           <button
             key={opt.value}
@@ -1420,7 +1420,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             {/* Body */}
             <div
               onWheel={(e) => e.stopPropagation()}
-              className="flex-1 min-h-0 overflow-y-auto overscroll-contain -webkit-overflow-scrolling-touch p-3 space-y-2.5"
+              className="flex-1 min-h-0 independent-scroll p-3 space-y-2.5"
             >
               {/* Identity Profile Hero Card */}
               <div className="p-3.5 glass-card glass-specular rounded-2xl space-y-3" data-testid="profile-hero-card">

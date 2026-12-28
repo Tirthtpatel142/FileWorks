@@ -76,18 +76,26 @@ export interface PdfVisualSheetMeta {
     fontSize: number;
     tiled: boolean;
   };
-  signature?: { signerName: string; reason: string; position: string };
+  signature?: { signerName: string; reason: string; position: string; signatureDataUrl?: string };
   certification?: { authority: string; locked: boolean };
   redactionActive?: boolean;
   guiCallout?: { text: string; x: number; y: number; drawBox: boolean };
   pageNumbering?: { format: string; location: string; startNumber: number };
   stampBadge?: { placement: string; scalePercent: number; label: string };
-  batesStamp?: { prefix: string; startNumber: number; digits: number };
+  batesStamp?: { prefix: string; startNumber: number; digits: number; position?: string };
   vectorMarkup?: { mode: string; strokeColor: string; strokeWidth: number };
   stickyAnnotation?: { author: string; note: string };
   overlayStyle?: string;
   headerFooter?: { headerText: string; footerText: string; fontSize: number };
   backgroundTint?: { color: string; opacity: number };
+}
+
+export interface IndividualOutputFile {
+  fileName: string;
+  mimeType: string;
+  bytes: Uint8Array;
+  previewUrl?: string;
+  sizeBytes: number;
 }
 
 export interface PdfExecutionResult {
@@ -98,6 +106,7 @@ export interface PdfExecutionResult {
   summary: string;
   previewText?: string;
   visualMeta?: PdfVisualSheetMeta;
+  individualFiles?: IndividualOutputFile[];
 }
 
 export function buildPdfVisualMeta(
@@ -167,6 +176,9 @@ export function buildPdfVisualMeta(
       signerName: String(params.signerName || 'Alex Rivera'),
       reason: String(params.signReason || params.reason || 'Approved for Production Release'),
       position: String(params.position || 'bottom-right'),
+      signatureDataUrl: typeof params.signatureDataUrl === 'string' && params.signatureDataUrl.startsWith('data:image/png')
+        ? params.signatureDataUrl
+        : undefined,
     };
   } else if (toolId === 'pdf-37-certify') {
     meta.certification = {
@@ -199,6 +211,7 @@ export function buildPdfVisualMeta(
       prefix: String(params.prefix || 'EXHIBIT-A-'),
       startNumber: Number(params.startSeq ?? params.startNumber ?? 1001),
       digits: Number(params.digits ?? 6),
+      position: String(params.position || 'bottom-right'),
     };
   } else if (toolId === 'pdf-44-draw') {
     meta.vectorMarkup = {
@@ -554,7 +567,7 @@ export async function createSamplePdfDocument(
       heading: '01. Executive Summary',
       body: [
         `Document Title: ${cleanTitle}`,
-        'Contact Email: security-audit@forma.studio',
+        'Contact Email: security-audit@fileworks.app',
         'Account: 4532-0192-8841-9021 / SSN 123-45-6789',
       ],
     },
@@ -626,10 +639,20 @@ export function parsePageSelection(input: string, totalPages: number): number[] 
   for (const part of parts) {
     if (part.includes('-')) {
       const [startStr, endStr] = part.split('-');
-      const start = Math.max(1, parseInt(startStr, 10) || 1);
-      const end = Math.min(totalPages, parseInt(endStr, 10) || totalPages);
-      for (let p = start; p <= end; p++) {
-        indices.push(p - 1);
+      const rawStart = startStr.trim() ? parseInt(startStr, 10) : 1;
+      const rawEnd = endStr.trim() ? parseInt(endStr, 10) : totalPages;
+      if (Number.isNaN(rawStart) || Number.isNaN(rawEnd)) continue;
+      if ((rawStart > totalPages && rawEnd > totalPages) || (rawStart < 1 && rawEnd < 1)) continue;
+      const start = Math.min(totalPages, Math.max(1, rawStart));
+      const end = Math.min(totalPages, Math.max(1, rawEnd));
+      if (start <= end) {
+        for (let p = start; p <= end; p++) {
+          indices.push(p - 1);
+        }
+      } else {
+        for (let p = start; p >= end; p--) {
+          indices.push(p - 1);
+        }
       }
     } else {
       const p = parseInt(part, 10);
@@ -637,6 +660,11 @@ export function parsePageSelection(input: string, totalPages: number): number[] 
         indices.push(p - 1);
       }
     }
+  }
+  if (parts.length > 0 && indices.length === 0) {
+    throw new Error(
+      `No matching pages found for selection "${input}" (document has ${totalPages} page${totalPages === 1 ? '' : 's'}).`
+    );
   }
   return indices.length > 0 ? indices : [0];
 }
@@ -1204,8 +1232,16 @@ async function executePdfStudioToolCore(
   if (!skipLoad) {
     try {
       srcDoc = await PDFDocument.load(primaryFile.bytes, { ignoreEncryption: true });
+      if (srcDoc.isEncrypted && toolId !== 'pdf-32-decrypt') {
+        throw new Error(
+          `"${primaryFile.name}" is password-protected or encrypted. Unlock it first using Tool #32 (Remove Password / Decrypt).`
+        );
+      }
       totalPages = srcDoc.getPageCount();
     } catch (err: any) {
+      if (String(err?.message || '').includes('password-protected or encrypted')) {
+        throw err;
+      }
       throw new Error(
         `Unable to parse "${primaryFile.name}" as a valid PDF document (${err?.message || 'corrupt header'}). Ensure you uploaded a valid PDF file.`
       );
@@ -1234,7 +1270,11 @@ async function executePdfStudioToolCore(
         let doc: PDFDocument;
         try {
           doc = await PDFDocument.load(file.bytes, { ignoreEncryption: true });
-        } catch {
+          if (doc.isEncrypted) {
+            throw new Error(`"${file.name}" is encrypted/password-protected. Decrypt it with Tool #32 before merging.`);
+          }
+        } catch (err: any) {
+          if (String(err?.message || '').includes('encrypted/password-protected')) throw err;
           throw new Error(`File "${file.name}" is not a valid PDF document and cannot be merged.`);
         }
 
@@ -1282,12 +1322,20 @@ async function executePdfStudioToolCore(
       const splitMode = String(params.splitMode || 'every-page');
       if (splitMode === 'every-page' || splitMode === 'single_zip') {
         const zip = new JSZip();
+        const individualFiles: IndividualOutputFile[] = [];
         for (let i = 0; i < totalPages; i++) {
           const singleDoc = await PDFDocument.create();
           const [copied] = await singleDoc.copyPages(doc, [i]);
           singleDoc.addPage(copied);
           const singleBytes = await singleDoc.save({ useObjectStreams: false });
-          zip.file(`${baseName}_page_${i + 1}.pdf`, singleBytes);
+          const fileName = `${baseName}_page_${i + 1}.pdf`;
+          zip.file(fileName, singleBytes);
+          individualFiles.push({
+            fileName,
+            mimeType: 'application/pdf',
+            bytes: singleBytes,
+            sizeBytes: singleBytes.byteLength,
+          });
         }
         const zipBytes = await zip.generateAsync({ type: 'uint8array' });
         return {
@@ -1295,13 +1343,15 @@ async function executePdfStudioToolCore(
           mimeType: 'application/zip',
           fileName: `${baseName}_split_${totalPages}_pages.zip`,
           pageCount: totalPages,
-          summary: `Split ${totalPages} pages into individual standalone PDF files inside a ZIP archive.`,
+          individualFiles,
+          summary: `Split ${totalPages} pages into ${individualFiles.length} standalone PDF files (+ ZIP archive).`,
         };
       }
 
       if (splitMode === 'chunks') {
         const chunkSize = Math.max(1, Number(params.chunkSize ?? 2));
         const zip = new JSZip();
+        const individualFiles: IndividualOutputFile[] = [];
         let chunkIdx = 1;
         for (let start = 0; start < totalPages; start += chunkSize) {
           const end = Math.min(totalPages, start + chunkSize);
@@ -1310,7 +1360,14 @@ async function executePdfStudioToolCore(
           const copied = await chunkDoc.copyPages(doc, indices);
           copied.forEach((p) => chunkDoc.addPage(p));
           const chunkBytes = await chunkDoc.save({ useObjectStreams: false });
-          zip.file(`${baseName}_part_${chunkIdx}_pages_${start + 1}-${end}.pdf`, chunkBytes);
+          const fileName = `${baseName}_part_${chunkIdx}_pages_${start + 1}-${end}.pdf`;
+          zip.file(fileName, chunkBytes);
+          individualFiles.push({
+            fileName,
+            mimeType: 'application/pdf',
+            bytes: chunkBytes,
+            sizeBytes: chunkBytes.byteLength,
+          });
           chunkIdx++;
         }
         const zipBytes = await zip.generateAsync({ type: 'uint8array' });
@@ -1319,21 +1376,67 @@ async function executePdfStudioToolCore(
           mimeType: 'application/zip',
           fileName: `${baseName}_chunks_${chunkSize}p.zip`,
           pageCount: totalPages,
-          summary: `Split ${totalPages} pages into ${chunkIdx - 1} chunk PDF(s) of up to ${chunkSize} page(s) each inside a ZIP archive.`,
+          individualFiles,
+          summary: `Split ${totalPages} pages into ${individualFiles.length} chunk PDF(s) of up to ${chunkSize} page(s) each.`,
         };
       }
 
       const rangeExpr = String(params.pageRange || params.pageSelection || '1-2');
+      const separateRanges = Boolean(params.separateRanges ?? true);
+      const rawGroups = separateRanges
+        ? rangeExpr.split(',').map((s) => s.trim()).filter(Boolean)
+        : [rangeExpr];
+
+      if (rawGroups.length > 1) {
+        const zip = new JSZip();
+        const individualFiles: IndividualOutputFile[] = [];
+        for (let gIdx = 0; gIdx < rawGroups.length; gIdx++) {
+          const groupExpr = rawGroups[gIdx];
+          const groupIndices = parsePageSelection(groupExpr, totalPages);
+          const groupDoc = await PDFDocument.create();
+          const copied = await groupDoc.copyPages(doc, groupIndices);
+          copied.forEach((p) => groupDoc.addPage(p));
+          const groupBytes = await groupDoc.save({ useObjectStreams: false });
+          const slug = groupExpr.replace(/[^0-9a-zA-Z_-]+/g, '_');
+          const fileName = `${baseName}_pages_${slug || gIdx + 1}.pdf`;
+          zip.file(fileName, groupBytes);
+          individualFiles.push({
+            fileName,
+            mimeType: 'application/pdf',
+            bytes: groupBytes,
+            sizeBytes: groupBytes.byteLength,
+          });
+        }
+        const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+        return {
+          outputBytes: zipBytes,
+          mimeType: 'application/zip',
+          fileName: `${baseName}_split_ranges_${individualFiles.length}files.zip`,
+          pageCount: totalPages,
+          individualFiles,
+          summary: `Split into ${individualFiles.length} separate range PDF files (${rawGroups.join(' | ')}).`,
+        };
+      }
+
       const selectedIndices = parsePageSelection(rangeExpr, totalPages);
       const outDoc = await PDFDocument.create();
       const copied = await outDoc.copyPages(doc, selectedIndices);
       copied.forEach((p) => outDoc.addPage(p));
       const outBytes = await outDoc.save({ useObjectStreams: false });
+      const fileName = `${baseName}_split_range.pdf`;
       return {
         outputBytes: outBytes,
         mimeType: 'application/pdf',
-        fileName: `${baseName}_split_range.pdf`,
+        fileName,
         pageCount: outDoc.getPageCount(),
+        individualFiles: [
+          {
+            fileName,
+            mimeType: 'application/pdf',
+            bytes: outBytes,
+            sizeBytes: outBytes.byteLength,
+          },
+        ],
         summary: `Extracted ${outDoc.getPageCount()} page(s) matching range "${rangeExpr}" (${selectedIndices.map((i) => i + 1).join(', ')}).`,
       };
     }
@@ -1361,9 +1464,13 @@ async function executePdfStudioToolCore(
       const keepIndices = Array.from({ length: totalPages }, (_, i) => i).filter(
         (i) => !removeSet.has(i)
       );
-      const finalIndices = keepIndices.length > 0 ? keepIndices : [0];
+      if (keepIndices.length === 0) {
+        throw new Error(
+          `Cannot remove all ${totalPages} page(s) — at least 1 page must remain in the PDF.`
+        );
+      }
       const outDoc = await PDFDocument.create();
-      const copied = await outDoc.copyPages(doc, finalIndices);
+      const copied = await outDoc.copyPages(doc, keepIndices);
       copied.forEach((p) => outDoc.addPage(p));
       const outBytes = await outDoc.save({ useObjectStreams: false });
       return {
@@ -1618,7 +1725,8 @@ async function executePdfStudioToolCore(
       const entries = rawStructure.split('|').map((s) => s.trim()).filter(Boolean);
       doc.setSubject(`Portfolio Folder Container: ${rawStructure}`);
       doc.setProducer(`FileWorks Portfolio Nesting Engine`);
-      const cover = doc.insertPage(0, PageSizes.A4);
+      let coverIdx = 0;
+      let cover = doc.insertPage(coverIdx++, PageSizes.A4);
       const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
       const fontMono = await doc.embedFont(StandardFonts.Courier);
       cover.drawRectangle({
@@ -1642,14 +1750,27 @@ async function executePdfStudioToolCore(
         font: fontMono,
         color: rgb(0.65, 0.78, 0.98),
       });
-      entries.slice(0, 18).forEach((entry, idx) => {
-        cover.drawText(`[DIR] ${entry}`, {
+      let folderY = 650;
+      entries.forEach((entry) => {
+        if (folderY < 60) {
+          cover = doc.insertPage(coverIdx++, PageSizes.A4);
+          cover.drawText('PORTFOLIO FOLDER TREE (CONTINUED)', {
+            x: 50,
+            y: 790,
+            size: 10,
+            font: fontBold,
+            color: rgb(0.2, 0.3, 0.45),
+          });
+          folderY = 755;
+        }
+        cover.drawText(`[DIR] ${entry}`.slice(0, 82), {
           x: 50,
-          y: 650 - idx * 24,
+          y: folderY,
           size: 10,
           font: fontMono,
           color: rgb(0.15, 0.22, 0.34),
         });
+        folderY -= 22;
       });
       const outBytes = await doc.save({ useObjectStreams: false });
       return {
@@ -1682,11 +1803,27 @@ async function executePdfStudioToolCore(
 
         if (leftIdx < srcPages.length) {
           const leftPage = await outDoc.embedPage(srcPages[leftIdx]);
-          sheet.drawPage(leftPage, { x: 24, y: 24, width: 385, height: 547 });
+          const lScale = Math.min(385 / Math.max(1, leftPage.width), 547 / Math.max(1, leftPage.height));
+          const lw = leftPage.width * lScale;
+          const lh = leftPage.height * lScale;
+          sheet.drawPage(leftPage, {
+            x: 24 + (385 - lw) / 2,
+            y: 24 + (547 - lh) / 2,
+            width: lw,
+            height: lh,
+          });
         }
         if (rightIdx < srcPages.length) {
           const rightPage = await outDoc.embedPage(srcPages[rightIdx]);
-          sheet.drawPage(rightPage, { x: 432, y: 24, width: 385, height: 547 });
+          const rScale = Math.min(385 / Math.max(1, rightPage.width), 547 / Math.max(1, rightPage.height));
+          const rw = rightPage.width * rScale;
+          const rh = rightPage.height * rScale;
+          sheet.drawPage(rightPage, {
+            x: 432 + (385 - rw) / 2,
+            y: 24 + (547 - rh) / 2,
+            width: rw,
+            height: rh,
+          });
         }
         if (drawFoldGuide) {
           sheet.drawLine({
@@ -1870,16 +2007,28 @@ async function executePdfStudioToolCore(
           heightPx,
           fmt
         );
+        const fileName = `${baseName}_page_1.${fmt}`;
+        const mimeType = fmt === 'jpg' ? 'image/jpeg' : 'image/png';
         return {
           outputBytes: imgBytes,
-          mimeType: fmt === 'jpg' ? 'image/jpeg' : 'image/png',
-          fileName: `${baseName}_page_1.${fmt}`,
+          mimeType,
+          fileName,
           pageCount: 1,
+          individualFiles: [
+            {
+              fileName,
+              mimeType,
+              bytes: imgBytes,
+              sizeBytes: imgBytes.byteLength,
+            },
+          ],
           summary: `Rasterized page 1 at ${dpi} DPI (${widthPx}×${heightPx} px) as .${fmt.toUpperCase()}.`,
         };
       }
 
       const zip = new JSZip();
+      const individualFiles: IndividualOutputFile[] = [];
+      const outMime = fmt === 'jpg' ? 'image/jpeg' : 'image/png';
       for (let i = 0; i < totalPages; i++) {
         const imgBytes = await renderPageToRasterBytes(
           primaryFile.bytes,
@@ -1890,7 +2039,14 @@ async function executePdfStudioToolCore(
           heightPx,
           fmt
         );
-        zip.file(`${baseName}_page_${i + 1}.${fmt}`, imgBytes);
+        const fileName = `${baseName}_page_${i + 1}.${fmt}`;
+        zip.file(fileName, imgBytes);
+        individualFiles.push({
+          fileName,
+          mimeType: outMime,
+          bytes: imgBytes,
+          sizeBytes: imgBytes.byteLength,
+        });
       }
       const zipBytes = await zip.generateAsync({ type: 'uint8array' });
       return {
@@ -1898,7 +2054,8 @@ async function executePdfStudioToolCore(
         mimeType: 'application/zip',
         fileName: `${baseName}_${dpi}dpi_${fmt}_images.zip`,
         pageCount: totalPages,
-        summary: `Rasterized all ${totalPages} PDF pages at ${dpi} DPI via real PDF canvas renderer into .${fmt.toUpperCase()} images inside ZIP archive.`,
+        individualFiles,
+        summary: `Rasterized all ${totalPages} PDF pages at ${dpi} DPI into ${individualFiles.length} .${fmt.toUpperCase()} image(s) (+ ZIP archive).`,
       };
     }
 
@@ -2492,54 +2649,94 @@ ${pagesXml}
       const signerName = sanitizeWinAnsi(String(params.signerName || 'Alex Rivera'));
       const reason = sanitizeWinAnsi(String(params.signReason || params.reason || 'Approved for Production Release'));
       const position = String(params.position || 'bottom-right');
+      const targetPagesMode = String(params.targetPages || 'last');
       const pages = doc.getPages();
-      const lastPage = pages[pages.length - 1];
-      const { width, height } = lastPage.getSize();
-      const boxW = 235;
-      const boxH = 68;
-      const boxX = position === 'bottom-left' ? 40 : width - boxW - 40;
-      const boxY = position === 'top-right' ? height - boxH - 55 : 55;
+
+      let pageIndices: number[];
+      if (targetPagesMode === 'first') {
+        pageIndices = [0];
+      } else if (targetPagesMode === 'all') {
+        pageIndices = pages.map((_, i) => i);
+      } else if (targetPagesMode === 'custom') {
+        pageIndices = parsePageSelection(String(params.customPageRange || '1'), pages.length);
+      } else {
+        pageIndices = [Math.max(0, pages.length - 1)];
+      }
 
       const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
       const fontItalic = await doc.embedFont(StandardFonts.TimesRomanItalic);
+      let embeddedSigImg: Awaited<ReturnType<PDFDocument['embedPng']>> | null = null;
+      const rawSigUrl = typeof params.signatureDataUrl === 'string' ? params.signatureDataUrl : '';
+      if (rawSigUrl.startsWith('data:image/png;base64,')) {
+        try {
+          const b64 = rawSigUrl.split(',')[1] || '';
+          const bin = atob(b64);
+          const pngBytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) pngBytes[i] = bin.charCodeAt(i);
+          embeddedSigImg = await doc.embedPng(pngBytes);
+        } catch {
+          embeddedSigImg = null;
+        }
+      }
 
-      lastPage.drawRectangle({
-        x: boxX,
-        y: boxY,
-        width: boxW,
-        height: boxH,
-        color: rgb(0.95, 0.98, 1),
-        borderColor: rgb(0.15, 0.39, 0.92),
-        borderWidth: 1.5,
-      });
-      lastPage.drawText(`Digitally Signed by: ${signerName.slice(0, 30)}`, {
-        x: boxX + 10,
-        y: boxY + 49,
-        size: 9,
-        font: fontBold,
-        color: rgb(0.08, 0.2, 0.45),
-      });
-      lastPage.drawText(signerName.slice(0, 22), {
-        x: boxX + 10,
-        y: boxY + 28,
-        size: 15,
-        font: fontItalic,
-        color: rgb(0.1, 0.28, 0.75),
-      });
-      lastPage.drawText(`Reason: ${reason.slice(0, 36)}`, {
-        x: boxX + 10,
-        y: boxY + 11,
-        size: 8,
-        font: fontBold,
-        color: rgb(0.3, 0.38, 0.48),
-      });
+      for (const pIdx of pageIndices) {
+        const targetPage = pages[pIdx];
+        const { width, height } = targetPage.getSize();
+        const boxW = 235;
+        const boxH = 74;
+        const boxX = position === 'bottom-left' ? 40 : width - boxW - 40;
+        const boxY = position === 'top-right' ? height - boxH - 55 : 55;
+
+        targetPage.drawRectangle({
+          x: boxX,
+          y: boxY,
+          width: boxW,
+          height: boxH,
+          color: rgb(0.95, 0.98, 1),
+          borderColor: rgb(0.15, 0.39, 0.92),
+          borderWidth: 1.5,
+        });
+        targetPage.drawText(`Digitally Signed by: ${signerName.slice(0, 30)}`, {
+          x: boxX + 10,
+          y: boxY + 55,
+          size: 8.5,
+          font: fontBold,
+          color: rgb(0.08, 0.2, 0.45),
+        });
+        if (embeddedSigImg) {
+          const maxSigW = boxW - 24;
+          const maxSigH = 26;
+          const sScale = Math.min(maxSigW / Math.max(1, embeddedSigImg.width), maxSigH / Math.max(1, embeddedSigImg.height));
+          targetPage.drawImage(embeddedSigImg, {
+            x: boxX + 12,
+            y: boxY + 23,
+            width: embeddedSigImg.width * sScale,
+            height: embeddedSigImg.height * sScale,
+          });
+        } else {
+          targetPage.drawText(signerName.slice(0, 22), {
+            x: boxX + 10,
+            y: boxY + 30,
+            size: 15,
+            font: fontItalic,
+            color: rgb(0.1, 0.28, 0.75),
+          });
+        }
+        targetPage.drawText(`Reason: ${reason.slice(0, 36)}`, {
+          x: boxX + 10,
+          y: boxY + 10,
+          size: 8,
+          font: fontBold,
+          color: rgb(0.3, 0.38, 0.48),
+        });
+      }
       const outBytes = await doc.save({ useObjectStreams: false });
       return {
         outputBytes: outBytes,
         mimeType: 'application/pdf',
         fileName: `${baseName}_signed.pdf`,
         pageCount: doc.getPageCount(),
-        summary: `Applied digital signature seal for "${signerName}" (${position}) on page ${doc.getPageCount()}.`,
+        summary: `Applied ${embeddedSigImg ? 'handwritten + ' : ''}digital signature seal for "${signerName}" (${position}) on ${pageIndices.length} page(s).`,
       };
     }
 
@@ -2751,37 +2948,44 @@ ${pagesXml}
       const drawShapeBox = Boolean(params.drawShapeBox ?? true);
       const font = await doc.embedFont(StandardFonts.HelveticaBold);
       const pages = doc.getPages();
+      const applyAll = Boolean(params.applyAllPages);
       const targetPageIdx = Math.max(0, Math.min(pages.length - 1, (Number(params.targetPage) || 1) - 1));
-      const targetPage = pages[targetPageIdx];
-      const { width, height } = targetPage.getSize();
-      const x = Math.max(12, Math.min(width - 80, Number(params.xCoord ?? params.xPos ?? 60)));
-      const y = Math.max(20, Math.min(height - 20, Number(params.yCoord ?? params.yPos ?? 720)));
+      const targetIndices = applyAll ? pages.map((_, i) => i) : [targetPageIdx];
+      const rawX = Number(params.xCoord ?? params.xPos ?? 60);
+      const rawY = Number(params.yCoord ?? params.yPos ?? 720);
 
-      if (drawShapeBox) {
-        targetPage.drawRectangle({
-          x: x - 8,
-          y: y - 8,
-          width: Math.min(width - x - 12, Math.max(120, text.length * 7 + 20)),
-          height: 28,
-          color: rgb(0.94, 0.97, 1),
-          borderColor: rgb(0.15, 0.42, 0.92),
-          borderWidth: 1.5,
+      for (const pIdx of targetIndices) {
+        const targetPage = pages[pIdx];
+        const { width, height } = targetPage.getSize();
+        const x = Math.max(12, Math.min(width - 80, rawX));
+        const y = Math.max(20, Math.min(height - 20, rawY));
+
+        if (drawShapeBox) {
+          targetPage.drawRectangle({
+            x: x - 8,
+            y: y - 8,
+            width: Math.min(width - x - 12, Math.max(120, text.length * 7 + 20)),
+            height: 28,
+            color: rgb(0.94, 0.97, 1),
+            borderColor: rgb(0.15, 0.42, 0.92),
+            borderWidth: 1.5,
+          });
+        }
+        targetPage.drawText(text, {
+          x,
+          y,
+          size: 11,
+          font,
+          color: rgb(0.08, 0.35, 0.85),
         });
       }
-      targetPage.drawText(text, {
-        x,
-        y,
-        size: 11,
-        font,
-        color: rgb(0.08, 0.35, 0.85),
-      });
       const outBytes = await doc.save({ useObjectStreams: false });
       return {
         outputBytes: outBytes,
         mimeType: 'application/pdf',
         fileName: `${baseName}_edited.pdf`,
         pageCount: doc.getPageCount(),
-        summary: `Inserted text block "${text}" on Page ${targetPageIdx + 1} at (${Math.round(x)}, ${Math.round(y)})${drawShapeBox ? ' inside callout box' : ''}.`,
+        summary: `Inserted text block "${text}" on ${applyAll ? `all ${pages.length} pages` : `Page ${targetPageIdx + 1}`} at (${Math.round(rawX)}, ${Math.round(rawY)})${drawShapeBox ? ' inside callout box' : ''}.`,
       };
     }
 
@@ -2828,12 +3032,10 @@ ${pagesXml}
       const doc = srcDoc!;
       const pos = String(params.placement || 'top-right');
       const scalePct = Number(params.scalePercent ?? 25) / 100;
-      const firstPage = doc.getPages()[0];
-      const { width, height } = firstPage.getSize();
-      const boxW = Math.max(80, width * scalePct * 0.9);
-      const boxH = boxW * 0.45;
-      const x = pos === 'center' ? (width - boxW) / 2 : width - boxW - 40;
-      const y = pos === 'top-right' ? height - boxH - 60 : pos === 'center' ? (height - boxH) / 2 : 55;
+      const pages = doc.getPages();
+      const applyAll = Boolean(params.applyAllPages);
+      const targetPageIdx = Math.max(0, Math.min(pages.length - 1, (Number(params.targetPage) || 1) - 1));
+      const targetIndices = applyAll ? pages.map((_, i) => i) : [targetPageIdx];
 
       const secondImageFile = inputFiles.find(
         (f, idx) => idx > 0 && /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(f.name)
@@ -2846,43 +3048,57 @@ ${pagesXml}
       if (stampBytes && stampBytes.byteLength > 0) {
         const embeddedImg = await embedAnyImageIntoPdf(doc, stampBytes);
         const aspect = embeddedImg.width / Math.max(1, embeddedImg.height);
-        const drawW = boxW;
-        const drawH = drawW / aspect;
-        firstPage.drawImage(embeddedImg, { x, y, width: drawW, height: drawH });
+        for (const pIdx of targetIndices) {
+          const targetPage = pages[pIdx];
+          const { width, height } = targetPage.getSize();
+          const drawW = Math.max(80, width * scalePct * 0.9);
+          const drawH = drawW / aspect;
+          const x = pos === 'center' ? (width - drawW) / 2 : width - drawW - 40;
+          const y = pos === 'top-right' ? height - drawH - 60 : pos === 'center' ? (height - drawH) / 2 : 55;
+          targetPage.drawImage(embeddedImg, { x, y, width: drawW, height: drawH });
+        }
         const outBytes = await doc.save({ useObjectStreams: false });
         return {
           outputBytes: outBytes,
           mimeType: 'application/pdf',
           fileName: `${baseName}_image_stamped.pdf`,
           pageCount: doc.getPageCount(),
-          summary: `Embedded uploaded image stamp at ${pos} (${Math.round(scalePct * 100)}% scale).`,
+          summary: `Embedded uploaded image stamp at ${pos} (${Math.round(scalePct * 100)}% scale) on ${applyAll ? `all ${pages.length} pages` : `page ${targetPageIdx + 1}`}.`,
         };
       }
 
       const font = await doc.embedFont(StandardFonts.HelveticaBold);
-      firstPage.drawRectangle({
-        x,
-        y,
-        width: boxW,
-        height: boxH,
-        color: rgb(0.08, 0.14, 0.26),
-        borderColor: rgb(0.23, 0.51, 0.96),
-        borderWidth: 2,
-      });
-      firstPage.drawText('FILEWORKS VERIFIED STAMP', {
-        x: x + 12,
-        y: y + boxH / 2 - 4,
-        size: 9,
-        font,
-        color: rgb(1, 1, 1),
-      });
+      for (const pIdx of targetIndices) {
+        const targetPage = pages[pIdx];
+        const { width, height } = targetPage.getSize();
+        const boxW = Math.max(80, width * scalePct * 0.9);
+        const boxH = boxW * 0.45;
+        const x = pos === 'center' ? (width - boxW) / 2 : width - boxW - 40;
+        const y = pos === 'top-right' ? height - boxH - 60 : pos === 'center' ? (height - boxH) / 2 : 55;
+        targetPage.drawRectangle({
+          x,
+          y,
+          width: boxW,
+          height: boxH,
+          color: rgb(0.08, 0.14, 0.26),
+          borderColor: rgb(0.23, 0.51, 0.96),
+          borderWidth: 2,
+        });
+        targetPage.drawText('FILEWORKS VERIFIED STAMP', {
+          x: x + 12,
+          y: y + boxH / 2 - 4,
+          size: 9,
+          font,
+          color: rgb(1, 1, 1),
+        });
+      }
       const outBytes = await doc.save({ useObjectStreams: false });
       return {
         outputBytes: outBytes,
         mimeType: 'application/pdf',
         fileName: `${baseName}_image_stamped.pdf`,
         pageCount: doc.getPageCount(),
-        summary: `Embedded graphic badge at ${pos} (${Math.round(scalePct * 100)}% scale).`,
+        summary: `Embedded graphic badge at ${pos} (${Math.round(scalePct * 100)}% scale) onto ${applyAll ? `all ${pages.length} pages` : `page ${targetPageIdx + 1}`}.`,
       };
     }
 
@@ -2891,13 +3107,19 @@ ${pagesXml}
       const prefix = sanitizeWinAnsi(String(params.prefix || 'EXHIBIT-A-'));
       const startNum = Number(params.startSeq ?? params.startNumber ?? 1001);
       const digits = Number(params.digits ?? 6);
+      const corner = String(params.position || 'bottom-right');
       const font = await doc.embedFont(StandardFonts.CourierBold);
 
       doc.getPages().forEach((page, idx) => {
         const numStr = String(startNum + idx).padStart(digits, '0');
-        page.drawText(`${prefix}${numStr}`, {
-          x: 410,
-          y: 28,
+        const stampText = `${prefix}${numStr}`;
+        const { width, height } = page.getSize();
+        const textWidth = font.widthOfTextAtSize(stampText, 10);
+        const x = corner.includes('left') ? 28 : Math.max(24, width - textWidth - 28);
+        const y = corner.includes('top') ? Math.max(24, height - 32) : 28;
+        page.drawText(stampText, {
+          x,
+          y,
           size: 10,
           font,
           color: rgb(0.75, 0.1, 0.15),
@@ -2959,29 +3181,35 @@ ${pagesXml}
           }
         }
       } else {
-        const firstPage = pages[0];
-        if (toolMode === 'highlighter' || toolMode === 'rectangle') {
-          firstPage.drawRectangle({
-            x: 38,
-            y: 660,
-            width: 480,
-            height: Math.max(14, thickness * 1.4),
-            color: strokeColor,
-            opacity: 0.35,
-          });
-        } else {
-          firstPage.drawLine({
-            start: { x: 40, y: 640 },
-            end: { x: 320, y: 675 },
-            thickness: Math.min(8, thickness),
-            color: strokeColor,
-          });
-          firstPage.drawLine({
-            start: { x: 320, y: 675 },
-            end: { x: 540, y: 645 },
-            thickness: Math.min(8, thickness),
-            color: strokeColor,
-          });
+        const applyAll = Boolean(params.applyAllPages);
+        const targetPageIdx = Math.max(0, Math.min(pages.length - 1, (Number(params.targetPage) || 1) - 1));
+        const targetIndices = applyAll ? pages.map((_, i) => i) : [targetPageIdx];
+        for (const pIdx of targetIndices) {
+          const targetPage = pages[pIdx];
+          const { width, height } = targetPage.getSize();
+          if (toolMode === 'highlighter' || toolMode === 'rectangle') {
+            targetPage.drawRectangle({
+              x: 38,
+              y: Math.max(40, height - 180),
+              width: Math.max(120, width - 76),
+              height: Math.max(14, thickness * 1.4),
+              color: strokeColor,
+              opacity: 0.35,
+            });
+          } else {
+            targetPage.drawLine({
+              start: { x: 40, y: Math.max(40, height - 200) },
+              end: { x: width * 0.55, y: Math.max(60, height - 165) },
+              thickness: Math.min(8, thickness),
+              color: strokeColor,
+            });
+            targetPage.drawLine({
+              start: { x: width * 0.55, y: Math.max(60, height - 165) },
+              end: { x: Math.max(100, width - 40), y: Math.max(40, height - 195) },
+              thickness: Math.min(8, thickness),
+              color: strokeColor,
+            });
+          }
         }
       }
 
@@ -2994,7 +3222,7 @@ ${pagesXml}
         summary:
           customStrokes.length > 0
             ? `Burned ${customStrokes.length} freehand vector stroke(s) onto PDF pages cleanly.`
-            : `Added ${toolMode} vector markup (${thickness}pt stroke, color ${params.strokeColor || '#FACC15'}) onto page 1.`,
+            : `Added ${toolMode} vector markup (${thickness}pt stroke, color ${params.strokeColor || '#FACC15'}) cleanly.`,
       };
     }
 
@@ -3005,39 +3233,69 @@ ${pagesXml}
       const note = sanitizeWinAnsi(
         String(params.commentText || params.annotationNote || 'Please verify section 4.2 compliance figures prior to filing.')
       );
-      const firstPage = doc.getPages()[0];
+      const pages = doc.getPages();
+      const applyAll = Boolean(params.applyAllPages);
+      const targetPageIdx = Math.max(0, Math.min(pages.length - 1, (Number(params.targetPage) || 1) - 1));
+      const targetIndices = applyAll ? pages.map((_, i) => i) : [targetPageIdx];
       const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
       const fontReg = await doc.embedFont(StandardFonts.Helvetica);
-      firstPage.drawRectangle({
-        x: 40,
-        y: 495,
-        width: 515,
-        height: 46,
-        color: rgb(1, 0.97, 0.78),
-        borderColor: rgb(0.85, 0.65, 0.08),
-        borderWidth: 1.5,
-      });
-      firstPage.drawText(`REVIEW ANNOTATION (${reviewer}):`, {
-        x: 52,
-        y: 524,
-        size: 9,
-        font: fontBold,
-        color: rgb(0.45, 0.3, 0.04),
-      });
-      firstPage.drawText(note.slice(0, 86), {
-        x: 52,
-        y: 507,
-        size: 9.5,
-        font: fontReg,
-        color: rgb(0.15, 0.18, 0.24),
-      });
+
+      const wrappedLines: string[] = [];
+      for (const rawLine of note.split(/\r?\n/)) {
+        const words = rawLine.trim().split(/\s+/).filter(Boolean);
+        if (words.length === 0) continue;
+        let line = '';
+        for (const w of words) {
+          if ((line + ' ' + w).trim().length > 78) {
+            if (line) wrappedLines.push(line);
+            line = w;
+          } else {
+            line = line ? `${line} ${w}` : w;
+          }
+        }
+        if (line) wrappedLines.push(line);
+      }
+      if (wrappedLines.length === 0) wrappedLines.push(note.slice(0, 86));
+
+      for (const pIdx of targetIndices) {
+        const targetPage = pages[pIdx];
+        const { width, height } = targetPage.getSize();
+        const boxW = Math.max(240, width - 80);
+        const boxH = 30 + wrappedLines.length * 14;
+        const boxY = Math.max(40, Math.min(height - boxH - 40, height * 0.62));
+        targetPage.drawRectangle({
+          x: 40,
+          y: boxY,
+          width: boxW,
+          height: boxH,
+          color: rgb(1, 0.97, 0.78),
+          borderColor: rgb(0.85, 0.65, 0.08),
+          borderWidth: 1.5,
+        });
+        targetPage.drawText(`REVIEW ANNOTATION (${reviewer}):`, {
+          x: 52,
+          y: boxY + boxH - 16,
+          size: 9,
+          font: fontBold,
+          color: rgb(0.45, 0.3, 0.04),
+        });
+        wrappedLines.forEach((wl, li) => {
+          targetPage.drawText(wl, {
+            x: 52,
+            y: boxY + boxH - 32 - li * 13,
+            size: 9.5,
+            font: fontReg,
+            color: rgb(0.15, 0.18, 0.24),
+          });
+        });
+      }
       const outBytes = await doc.save({ useObjectStreams: false });
       return {
         outputBytes: outBytes,
         mimeType: 'application/pdf',
         fileName: `${baseName}_annotated.pdf`,
         pageCount: doc.getPageCount(),
-        summary: `Added sticky review annotation by "${reviewer}" onto page 1.`,
+        summary: `Added sticky review annotation by "${reviewer}" onto ${applyAll ? `all ${pages.length} pages` : `page ${targetPageIdx + 1}`}.`,
       };
     }
 
@@ -3176,7 +3434,7 @@ ${pagesXml}
       doc.setSubject(`Searchable OCR Text Layer (${params.language || 'eng'})`);
       doc.setKeywords(['OCR', 'Searchable', String(params.language || 'eng')]);
       if (appendSummaryPage) {
-        const ocrPage = doc.addPage(PageSizes.A4);
+        let ocrPage = doc.addPage(PageSizes.A4);
         const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
         const fontMono = await doc.embedFont(StandardFonts.Courier);
         ocrPage.drawText('SEARCHABLE OCR TRANSCRIPT', {
@@ -3186,18 +3444,25 @@ ${pagesXml}
           font: fontBold,
           color: rgb(0.08, 0.2, 0.45),
         });
-        ocrText
-          .split(/\r?\n/)
-          .slice(0, 36)
-          .forEach((l, i) => {
-            ocrPage.drawText(sanitizeWinAnsi(l).slice(0, 86), {
+        let ocrY = 760;
+        for (const l of ocrText.split(/\r?\n/)) {
+          const cleanLine = sanitizeWinAnsi(l);
+          const wrapped = cleanLine.length > 0 ? (cleanLine.match(/.{1,86}/g) || ['']) : [''];
+          for (const seg of wrapped) {
+            if (ocrY < 48) {
+              ocrPage = doc.addPage(PageSizes.A4);
+              ocrY = 790;
+            }
+            ocrPage.drawText(seg, {
               x: 40,
-              y: 760 - i * 18,
+              y: ocrY,
               size: 9,
               font: fontMono,
               color: rgb(0.15, 0.2, 0.28),
             });
-          });
+            ocrY -= 15;
+          }
+        }
       }
       const outBytes = await doc.save({ useObjectStreams: false });
       return {
@@ -3213,6 +3478,7 @@ ${pagesXml}
     case 'pdf-48-extract-images': {
       const fmt: 'png' | 'jpg' = String(params.exportFormat || 'png') === 'jpg' ? 'jpg' : 'png';
       const zip = new JSZip();
+      const individualFiles: IndividualOutputFile[] = [];
       let embeddedCount = 0;
 
       // 1. Extract embedded XObject raster streams directly (e.g. DCTDecode JPEGs)
@@ -3223,7 +3489,14 @@ ${pagesXml}
             const filterStr = obj.dict.get(PDFName.of('Filter'))?.toString() || '';
             if (subtype === '/Image' && filterStr.includes('DCTDecode') && obj.contents.byteLength > 128) {
               embeddedCount++;
-              zip.file(`${baseName}_embedded_image_${embeddedCount}.jpg`, obj.contents);
+              const fileName = `${baseName}_embedded_image_${embeddedCount}.jpg`;
+              zip.file(fileName, obj.contents);
+              individualFiles.push({
+                fileName,
+                mimeType: 'image/jpeg',
+                bytes: obj.contents,
+                sizeBytes: obj.contents.byteLength,
+              });
             }
           }
         }
@@ -3231,6 +3504,7 @@ ${pagesXml}
 
       // 2. Also rasterize every page faithfully via pdfjs Canvas
       const pagesText = await extractPagesTextFromPdfBytes(primaryFile.bytes);
+      const outMime = fmt === 'jpg' ? 'image/jpeg' : 'image/png';
       for (let i = 0; i < totalPages; i++) {
         const imgBytes = await renderPageToRasterBytes(
           primaryFile.bytes,
@@ -3241,7 +3515,14 @@ ${pagesXml}
           1262,
           fmt
         );
-        zip.file(`${baseName}_page_${i + 1}.${fmt}`, imgBytes);
+        const fileName = `${baseName}_page_${i + 1}.${fmt}`;
+        zip.file(fileName, imgBytes);
+        individualFiles.push({
+          fileName,
+          mimeType: outMime,
+          bytes: imgBytes,
+          sizeBytes: imgBytes.byteLength,
+        });
       }
 
       const zipBytes = await zip.generateAsync({ type: 'uint8array' });
@@ -3250,7 +3531,8 @@ ${pagesXml}
         mimeType: 'application/zip',
         fileName: `${baseName}_extracted_images.zip`,
         pageCount: totalPages,
-        summary: `Extracted ${embeddedCount} embedded image object(s) + ${totalPages} rasterized page image(s) (.${fmt.toUpperCase()}) into ZIP archive.`,
+        individualFiles,
+        summary: `Extracted ${embeddedCount} embedded image object(s) + ${totalPages} rasterized page image(s) (.${fmt.toUpperCase()}).`,
       };
     }
 
@@ -3321,6 +3603,16 @@ ${pagesXml}
         throw new Error('Compare PDFs requires 2 PDF files. Upload or check 2 PDF files in the Multi-File Queue.');
       }
       const fileB = inputFiles[1];
+      let docB: PDFDocument | null = null;
+      try {
+        docB = await PDFDocument.load(fileB.bytes, { ignoreEncryption: true });
+        if (docB.isEncrypted) {
+          throw new Error(`"${fileB.name}" is encrypted/password-protected. Decrypt it before comparing.`);
+        }
+      } catch (err: any) {
+        if (String(err?.message || '').includes('encrypted/password-protected')) throw err;
+      }
+
       const pagesTextA = await extractPagesTextFromPdfBytes(primaryFile.bytes);
       const pagesTextB = await extractPagesTextFromPdfBytes(fileB.bytes);
       const mode = String(params.comparisonMode || params.mode || 'full-report');
@@ -3344,16 +3636,49 @@ ${pagesXml}
         if (removed.length > 0 || added.length > 0) {
           diffPageCount++;
           diffLines.push(`--- Page ${i + 1} Delta ---`);
-          removed.slice(0, 6).forEach((r) => diffLines.push(`- [Doc A] ${r}`));
-          added.slice(0, 6).forEach((a) => diffLines.push(`+ [Doc B] ${a}`));
+          removed.forEach((r) => diffLines.push(`- [Doc A] ${r}`));
+          added.forEach((a) => diffLines.push(`+ [Doc B] ${a}`));
         } else {
           diffLines.push(`Page ${i + 1}: Identical content stream`);
         }
       }
 
-      const fontBold = await docA.embedFont(StandardFonts.HelveticaBold);
-      const fontMono = await docA.embedFont(StandardFonts.Courier);
-      const reportPage = docA.addPage(PageSizes.A4);
+      const outDoc = await PDFDocument.create();
+      const fontBold = await outDoc.embedFont(StandardFonts.HelveticaBold);
+      const fontMono = await outDoc.embedFont(StandardFonts.Courier);
+
+      if (mode === 'overlay' && docB) {
+        const pagesA = docA.getPages();
+        const pagesB = docB.getPages();
+        const spreadCount = Math.max(pagesA.length, pagesB.length);
+        for (let i = 0; i < spreadCount; i++) {
+          const spread = outDoc.addPage([841.89, 595.28]);
+          spread.drawText(`SIDE-BY-SIDE COMPARISON — PAGE ${i + 1}`, {
+            x: 24,
+            y: 572,
+            size: 10,
+            font: fontBold,
+            color: rgb(0.15, 0.22, 0.36),
+          });
+          if (pagesA[i]) {
+            const embA = await outDoc.embedPage(pagesA[i]);
+            const sA = Math.min(385 / Math.max(1, embA.width), 530 / Math.max(1, embA.height));
+            spread.drawPage(embA, { x: 24, y: 24, width: embA.width * sA, height: embA.height * sA });
+            spread.drawRectangle({ x: 24, y: 24, width: 385, height: 530, borderColor: rgb(0.85, 0.2, 0.2), borderWidth: 1 });
+          }
+          if (pagesB[i]) {
+            const embB = await outDoc.embedPage(pagesB[i]);
+            const sB = Math.min(385 / Math.max(1, embB.width), 530 / Math.max(1, embB.height));
+            spread.drawPage(embB, { x: 432, y: 24, width: embB.width * sB, height: embB.height * sB });
+            spread.drawRectangle({ x: 432, y: 24, width: 385, height: 530, borderColor: rgb(0.1, 0.6, 0.3), borderWidth: 1 });
+          }
+        }
+      } else {
+        const copiedA = await outDoc.copyPages(docA, docA.getPageIndices());
+        copiedA.forEach((p) => outDoc.addPage(p));
+      }
+
+      let reportPage = outDoc.addPage(PageSizes.A4);
       const { height } = reportPage.getSize();
       reportPage.drawText('PDF COMPARISON DELTA REPORT', {
         x: 40,
@@ -3362,10 +3687,15 @@ ${pagesXml}
         font: fontBold,
         color: rgb(0.85, 0.15, 0.2),
       });
-      diffLines.slice(0, 36).forEach((line, idx) => {
+      let reportY = height - 85;
+      for (const line of diffLines) {
+        if (reportY < 48) {
+          reportPage = outDoc.addPage(PageSizes.A4);
+          reportY = height - 55;
+        }
         reportPage.drawText(sanitizeWinAnsi(line).slice(0, 86), {
           x: 40,
-          y: height - 85 - idx * 18,
+          y: reportY,
           size: 9,
           font: fontMono,
           color: line.startsWith('+')
@@ -3374,15 +3704,16 @@ ${pagesXml}
             ? rgb(0.8, 0.12, 0.18)
             : rgb(0.2, 0.24, 0.32),
         });
-      });
+        reportY -= 16;
+      }
 
-      const outBytes = await docA.save({ useObjectStreams: false });
+      const outBytes = await outDoc.save({ useObjectStreams: false });
       return {
         outputBytes: outBytes,
         mimeType: 'application/pdf',
         fileName: `${baseName}_vs_${fileB.name.replace(/\.[^.]+$/, '')}_diff.pdf`,
-        pageCount: docA.getPageCount(),
-        summary: `Compared "${primaryFile.name}" against "${fileB.name}": ${diffPageCount} page(s) with differences annotated.`,
+        pageCount: outDoc.getPageCount(),
+        summary: `Compared "${primaryFile.name}" against "${fileB.name}" (${mode}): ${diffPageCount} page(s) with differences annotated.`,
         previewText: diffLines.join('\n'),
       };
     }
@@ -3396,7 +3727,7 @@ ${pagesXml}
         firstPageText
           .split(/\r?\n/)
           .map((l) => l.trim())
-          .find((l) => l.length > 4 && !l.startsWith('FILEWORKS') && !l.startsWith('FORMA STUDIO')) || baseName;
+          .find((l) => l.length > 4 && !l.startsWith('FILEWORKS')) || baseName;
 
       const cleanSlug = firstHeading
         .replace(/[^a-zA-Z0-9\s-]/g, '')
@@ -3451,6 +3782,9 @@ ${pagesXml}
       if (inputFiles.length > 1) {
         const overlayFile = inputFiles[1];
         const overlayDoc = await PDFDocument.load(overlayFile.bytes, { ignoreEncryption: true });
+        if (overlayDoc.isEncrypted) {
+          throw new Error(`Overlay file "${overlayFile.name}" is encrypted/password-protected. Decrypt it before overlaying.`);
+        }
         const overlayPages = overlayDoc.getPages();
         const count = Math.min(basePages.length, overlayPages.length);
 
@@ -3555,7 +3889,7 @@ ${pagesXml}
                 return `${nr} ${ng} ${nb} ${op}`;
               }
             );
-            (lookedUp as any).contents = new TextEncoder().encode(updated);
+            (lookedUp as any).contents = latin1BytesFromString(updated);
             lookedUp.dict.delete(PDFName.of('Filter'));
           } else if (lookedUp instanceof PDFArray) {
             for (let i = 0; i < lookedUp.size(); i++) {
@@ -3607,7 +3941,7 @@ ${pagesXml}
           });
         });
         const compressedPlain = await doc.save({ useObjectStreams: true });
-        const encryptedBytes = await encryptPDF(compressedPlain, 'forma2026', 'formaOwner2026');
+        const encryptedBytes = await encryptPDF(compressedPlain, 'fileworks2026', 'fileworksOwner2026');
         return {
           outputBytes: encryptedBytes,
           mimeType: 'application/pdf',
@@ -3692,24 +4026,29 @@ ${pagesXml}
       const opacity = Math.max(0.05, Math.min(0.6, Number(params.opacity ?? 25) / 100));
       const fillRgb = hexToPdfRgb(hex, { r: 0.99, g: 0.98, b: 0.76 });
 
-      doc.getPages().forEach((page) => {
-        const { width, height } = page.getSize();
-        page.drawRectangle({
+      const outDoc = await PDFDocument.create();
+      const srcPages = doc.getPages();
+      const embeddedPages = await outDoc.embedPages(srcPages);
+      for (let i = 0; i < embeddedPages.length; i++) {
+        const emb = embeddedPages[i];
+        const outPage = outDoc.addPage([emb.width, emb.height]);
+        outPage.drawRectangle({
           x: 0,
           y: 0,
-          width,
-          height,
+          width: emb.width,
+          height: emb.height,
           color: fillRgb,
           opacity,
         });
-      });
-      const outBytes = await doc.save({ useObjectStreams: false });
+        outPage.drawPage(emb, { x: 0, y: 0, width: emb.width, height: emb.height });
+      }
+      const outBytes = await outDoc.save({ useObjectStreams: false });
       return {
         outputBytes: outBytes,
         mimeType: 'application/pdf',
         fileName: `${baseName}_tint_${hex.replace('#', '')}.pdf`,
-        pageCount: doc.getPageCount(),
-        summary: `Applied ${hex} background page tint (${Math.round(opacity * 100)}% opacity) across ${doc.getPageCount()} page(s).`,
+        pageCount: outDoc.getPageCount(),
+        summary: `Applied ${hex} background page tint (${Math.round(opacity * 100)}% opacity) underneath content across ${outDoc.getPageCount()} page(s).`,
       };
     }
 
@@ -4002,10 +4341,21 @@ ${pagesXml}
         }
       }
 
+      let tocPageRef = tocPage;
       let y = height - 134;
-      for (const entry of entries.slice(0, 26)) {
-        if (y < 56) break;
-        tocPage.drawText(entry.title, {
+      for (const entry of entries) {
+        if (y < 56) {
+          tocPageRef = outDoc.addPage([firstPageSize.width, firstPageSize.height]);
+          tocPageRef.drawText(`${tocTitle.slice(0, 48)} (CONT.)`, {
+            x: 44,
+            y: height - 48,
+            size: 10,
+            font: fontBold,
+            color: rgb(0.35, 0.42, 0.55),
+          });
+          y = height - 84;
+        }
+        tocPageRef.drawText(entry.title, {
           x: 44,
           y,
           size: 10,
@@ -4013,7 +4363,7 @@ ${pagesXml}
           color: rgb(0.12, 0.18, 0.28),
         });
         if (includeDotLeaders) {
-          tocPage.drawText('. . . . . . . . . . . . . . . . . . . . . . . . . .', {
+          tocPageRef.drawText('. . . . . . . . . . . . . . . . . . . . . . . . . .', {
             x: 310,
             y,
             size: 9,
@@ -4021,7 +4371,7 @@ ${pagesXml}
             color: rgb(0.62, 0.68, 0.76),
           });
         }
-        tocPage.drawText(`Page ${entry.pageNum}`, {
+        tocPageRef.drawText(`Page ${entry.pageNum}`, {
           x: width - 92,
           y,
           size: 10,
@@ -4206,6 +4556,10 @@ ${pagesXml}
       const clientName = sanitizeWinAnsi(String(params.clientName || 'Acme Global Enterprises Inc.'));
       const currencySymbol = sanitizeWinAnsi(String(params.currencySymbol || '$')) || '$';
       const taxPercent = Math.max(0, Math.min(50, Number(params.taxPercent ?? 8.5)));
+      const dueDate = sanitizeWinAnsi(String(params.dueDate || 'Net 30 · Due Upon Receipt'));
+      const footerNote = sanitizeWinAnsi(
+        String(params.footerNote || 'Thank you for your business. Please include invoice number on transfer.')
+      );
       const rawItems = String(
         params.lineItemsText ||
           'Enterprise PDF & Image Suite License | 1 | 1450.00\nCustom Pipeline Integration & Setup | 12 | 125.00\nPriority Engineering Support (Annual) | 1 | 600.00'
@@ -4311,9 +4665,34 @@ ${pagesXml}
       page.drawText('UNIT PRICE', { x: 395, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
       page.drawText('AMOUNT', { x: 485, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
 
+      let activePage = page;
+      activePage.drawText(`Terms / Due: ${dueDate}`.slice(0, 62), {
+        x: 54,
+        y: height - 190,
+        size: 9.5,
+        font: fontRegular,
+        color: rgb(0.32, 0.38, 0.48),
+      });
+
       y -= 30;
-      parsedItems.slice(0, 14).forEach((item, idx) => {
-        page.drawRectangle({
+      parsedItems.forEach((item, idx) => {
+        if (y < 140) {
+          activePage = outDoc.addPage(PageSizes.A4);
+          y = height - 60;
+          activePage.drawRectangle({
+            x: 42,
+            y: y - 6,
+            width: width - 84,
+            height: 24,
+            color: rgb(0.12, 0.2, 0.36),
+          });
+          activePage.drawText('ITEM DESCRIPTION (CONT.)', { x: 52, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
+          activePage.drawText('QTY', { x: 340, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
+          activePage.drawText('UNIT PRICE', { x: 395, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
+          activePage.drawText('AMOUNT', { x: 485, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
+          y -= 30;
+        }
+        activePage.drawRectangle({
           x: 42,
           y: y - 7,
           width: width - 84,
@@ -4322,16 +4701,20 @@ ${pagesXml}
           borderColor: rgb(0.88, 0.91, 0.95),
           borderWidth: 0.5,
         });
-        page.drawText(item.desc.slice(0, 46), { x: 52, y, size: 9.5, font: fontRegular, color: rgb(0.12, 0.16, 0.24) });
-        page.drawText(String(item.qty), { x: 342, y, size: 9.5, font: fontRegular, color: rgb(0.12, 0.16, 0.24) });
-        page.drawText(`${currencySymbol}${item.unitPrice.toFixed(2)}`, { x: 395, y, size: 9.5, font: fontRegular, color: rgb(0.12, 0.16, 0.24) });
-        page.drawText(`${currencySymbol}${item.lineTotal.toFixed(2)}`, { x: 485, y, size: 9.5, font: fontBold, color: rgb(0.08, 0.14, 0.26) });
+        activePage.drawText(item.desc.slice(0, 46), { x: 52, y, size: 9.5, font: fontRegular, color: rgb(0.12, 0.16, 0.24) });
+        activePage.drawText(String(item.qty), { x: 342, y, size: 9.5, font: fontRegular, color: rgb(0.12, 0.16, 0.24) });
+        activePage.drawText(`${currencySymbol}${item.unitPrice.toFixed(2)}`, { x: 395, y, size: 9.5, font: fontRegular, color: rgb(0.12, 0.16, 0.24) });
+        activePage.drawText(`${currencySymbol}${item.lineTotal.toFixed(2)}`, { x: 485, y, size: 9.5, font: fontBold, color: rgb(0.08, 0.14, 0.26) });
         y -= 24;
       });
 
       // Totals Summary Block
+      if (y < 120) {
+        activePage = outDoc.addPage(PageSizes.A4);
+        y = height - 80;
+      }
       y -= 18;
-      page.drawRectangle({
+      activePage.drawRectangle({
         x: 335,
         y: y - 56,
         width: width - 377,
@@ -4340,23 +4723,31 @@ ${pagesXml}
         borderColor: rgb(0.75, 0.82, 0.92),
         borderWidth: 1,
       });
-      page.drawText(`Subtotal:`, { x: 348, y: y + 4, size: 9.5, font: fontRegular, color: rgb(0.3, 0.36, 0.46) });
-      page.drawText(`${currencySymbol}${subtotal.toFixed(2)}`, { x: 472, y: y + 4, size: 9.5, font: fontBold, color: rgb(0.15, 0.2, 0.3) });
+      activePage.drawText(`Subtotal:`, { x: 348, y: y + 4, size: 9.5, font: fontRegular, color: rgb(0.3, 0.36, 0.46) });
+      activePage.drawText(`${currencySymbol}${subtotal.toFixed(2)}`, { x: 472, y: y + 4, size: 9.5, font: fontBold, color: rgb(0.15, 0.2, 0.3) });
 
-      page.drawText(`Tax (${taxPercent}%):`, { x: 348, y: y - 16, size: 9.5, font: fontRegular, color: rgb(0.3, 0.36, 0.46) });
-      page.drawText(`${currencySymbol}${taxAmount.toFixed(2)}`, { x: 472, y: y - 16, size: 9.5, font: fontBold, color: rgb(0.15, 0.2, 0.3) });
+      activePage.drawText(`Tax (${taxPercent}%):`, { x: 348, y: y - 16, size: 9.5, font: fontRegular, color: rgb(0.3, 0.36, 0.46) });
+      activePage.drawText(`${currencySymbol}${taxAmount.toFixed(2)}`, { x: 472, y: y - 16, size: 9.5, font: fontBold, color: rgb(0.15, 0.2, 0.3) });
 
-      page.drawText(`TOTAL DUE:`, { x: 348, y: y - 40, size: 11, font: fontBold, color: rgb(0.08, 0.28, 0.72) });
-      page.drawText(`${currencySymbol}${grandTotal.toFixed(2)}`, { x: 465, y: y - 40, size: 11.5, font: fontBold, color: rgb(0.08, 0.28, 0.72) });
+      activePage.drawText(`TOTAL DUE:`, { x: 348, y: y - 40, size: 11, font: fontBold, color: rgb(0.08, 0.28, 0.72) });
+      activePage.drawText(`${currencySymbol}${grandTotal.toFixed(2)}`, { x: 465, y: y - 40, size: 11.5, font: fontBold, color: rgb(0.08, 0.28, 0.72) });
+
+      activePage.drawText(footerNote.slice(0, 90), {
+        x: 42,
+        y: Math.max(32, y - 82),
+        size: 8.5,
+        font: fontRegular,
+        color: rgb(0.42, 0.48, 0.58),
+      });
 
       const outBytes = await outDoc.save({ useObjectStreams: false });
       return {
         outputBytes: outBytes,
         mimeType: 'application/pdf',
         fileName: `${invoiceNumber.toLowerCase().replace(/[^a-z0-9_-]+/g, '_')}.pdf`,
-        pageCount: 1,
+        pageCount: outDoc.getPageCount(),
         summary: `Generated commercial PDF invoice ${invoiceNumber} for "${clientName}" (${parsedItems.length} line items · Total: ${currencySymbol}${grandTotal.toFixed(2)}).`,
-        previewText: `Invoice: ${invoiceNumber}\nFrom: ${vendorName}\nBill To: ${clientName}\nSubtotal: ${currencySymbol}${subtotal.toFixed(2)}\nTax (${taxPercent}%): ${currencySymbol}${taxAmount.toFixed(2)}\nTotal Due: ${currencySymbol}${grandTotal.toFixed(2)}`,
+        previewText: `Invoice: ${invoiceNumber}\nFrom: ${vendorName}\nBill To: ${clientName}\nTerms: ${dueDate}\nSubtotal: ${currencySymbol}${subtotal.toFixed(2)}\nTax (${taxPercent}%): ${currencySymbol}${taxAmount.toFixed(2)}\nTotal Due: ${currencySymbol}${grandTotal.toFixed(2)}\nNote: ${footerNote}`,
       };
     }
 

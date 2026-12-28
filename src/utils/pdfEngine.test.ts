@@ -269,3 +269,54 @@ test('Expanded PDF Studio Tools (#61 Insert Blank Pages, #62 Resize Pages, #63 T
   assert.ok(invoice.previewText?.includes('Total Due: $1375.00'));
 });
 
+
+test('pdf-2-split individualFiles, descending/OOB parsePageSelection, pdf-4 all-page guard & encrypted rejection', async () => {
+  const {
+    createSamplePdfDocument,
+    executePdfStudioTool,
+    parsePageSelection,
+  } = await import('./pdfEngine');
+
+  assert.deepEqual(parsePageSelection('4-2', 4), [3, 2, 1]);
+  assert.throws(() => parsePageSelection('99', 4), /No matching pages.*document has 4 pages/i);
+
+  const sample4 = await createSamplePdfDocument('Split Validation Test');
+  const sampleFile = [{ name: 'sample4.pdf', bytes: sample4 }];
+
+  const splitEvery = await executePdfStudioTool('pdf-2-split', sampleFile, {
+    splitMode: 'every-page',
+  });
+  assert.equal(splitEvery.mimeType, 'application/zip');
+  assert.equal(splitEvery.individualFiles?.length, 4);
+  for (const f of splitEvery.individualFiles || []) {
+    assert.equal(f.mimeType, 'application/pdf');
+    assert.ok(f.sizeBytes > 100);
+  }
+
+  const splitMultiRange = await executePdfStudioTool('pdf-2-split', sampleFile, {
+    splitMode: 'range',
+    pageRange: '1, 2-3',
+    separateRanges: true,
+  });
+  assert.equal(splitMultiRange.mimeType, 'application/zip');
+  assert.equal(splitMultiRange.individualFiles?.length, 2);
+
+  await assert.rejects(
+    () => executePdfStudioTool('pdf-4-remove-pages', sampleFile, { pagesToRemove: '1-4' }),
+    /Cannot remove all \d+ page/i
+  );
+
+  const encOut = await executePdfStudioTool('pdf-31-encrypt', sampleFile, {
+    userPassword: 'secret',
+    ownerPassword: 'owner',
+  });
+  await assert.rejects(
+    () =>
+      executePdfStudioTool(
+        'pdf-6-rotate',
+        [{ name: 'locked.pdf', bytes: encOut.outputBytes }],
+        { angle: '90' }
+      ),
+    /encrypted|password-protected/i
+  );
+});

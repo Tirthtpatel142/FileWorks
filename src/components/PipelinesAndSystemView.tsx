@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { PDF_TOOLS, IMAGE_TOOLS, StudioTool } from '../data/toolsCatalog';
 import type { SavedPipelinePreset } from '../utils/userStorage';
+import { saveBytesNativelyOrDownload } from '../utils/nativeAndroidBridge';
 import { AnimatedCircularIcon, WorkspaceCleanerHeroCard } from './AnimatedMotion';
 
 export interface AuditLogEntry {
@@ -839,13 +840,8 @@ export const SystemAndLogsView: React.FC<SystemAndLogsViewProps> = ({
         `${l.timestamp},${l.studio},${l.toolNumber},"${l.toolName}","${l.inputName}",${l.inputBytes},"${l.outputName}",${l.outputBytes},${l.durationMs},${l.status}`
     );
     const csv = [header, ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'fileworks_history_log.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    const bytes = new TextEncoder().encode(csv);
+    void saveBytesNativelyOrDownload('fileworks_history_log.csv', 'text/csv;charset=utf-8', bytes);
   };
 
   const handleDownloadAllCompletedZip = async () => {
@@ -859,13 +855,11 @@ export const SystemAndLogsView: React.FC<SystemAndLogsViewProps> = ({
         zip.file(safeName, item.outputBytes);
       });
       const zipBytes = await zip.generateAsync({ type: 'uint8array' });
-      const blob = new Blob([zipBytes as unknown as BlobPart], { type: 'application/zip' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `fileworks_completed_outputs_${completedOutputs.length}_files.zip`;
-      a.click();
-      URL.revokeObjectURL(url);
+      await saveBytesNativelyOrDownload(
+        `fileworks_completed_outputs_${completedOutputs.length}_files.zip`,
+        'application/zip',
+        zipBytes
+      );
     } finally {
       setBundlingZip(false);
     }

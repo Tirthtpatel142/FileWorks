@@ -35,7 +35,7 @@ interface PdfjsCanvasViewerProps {
   showThumbnailStrip?: boolean;
   selectedPages?: number[];
   onTogglePageSelect?: (pageNum: number) => void;
-  interactiveMode?: 'none' | 'gui-place' | 'draw';
+  interactiveMode?: 'none' | 'gui-place' | 'draw' | 'crop';
   drawColor?: string;
   drawWidth?: number;
   drawShapeMode?: string;
@@ -44,6 +44,9 @@ interface PdfjsCanvasViewerProps {
   onUndoDrawStroke?: () => void;
   onClearDrawStrokes?: () => void;
   onGuiPlaceCoords?: (pdfX: number, pdfY: number, pageNum: number) => void;
+  onChangeCropMargins?: (margins: { top: number; right: number; bottom: number; left: number }) => void;
+  controlledPageNum?: number;
+  onPageNumChange?: (page: number) => void;
   onOpenFullscreen?: () => void;
   onCopyText?: (text: string) => void;
   copiedText?: boolean;
@@ -70,6 +73,9 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
     onUndoDrawStroke,
     onClearDrawStrokes,
     onGuiPlaceCoords,
+    onChangeCropMargins,
+    controlledPageNum,
+    onPageNumChange,
     onOpenFullscreen,
     onCopyText,
     copiedText = false,
@@ -88,6 +94,23 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
     const [thumbs, setThumbs] = useState<Array<{ pageNumber: number; dataUrl: string }>>([]);
     const [liveStroke, setLiveStroke] = useState<PdfDrawStroke | null>(null);
     const drawingRef = useRef<PdfDrawStroke | null>(null);
+    const cropDragRef = useRef<{
+      startX: number;
+      startY: number;
+      active: boolean;
+    } | null>(null);
+
+    useEffect(() => {
+      if (typeof controlledPageNum === 'number' && controlledPageNum >= 1 && controlledPageNum <= numPages) {
+        setPageNum(controlledPageNum);
+      }
+    }, [controlledPageNum, numPages]);
+
+    const changePage = (nextPage: number) => {
+      const clamped = Math.max(1, Math.min(numPages, nextPage));
+      setPageNum(clamped);
+      onPageNumChange?.(clamped);
+    };
     const docRef = useRef<Awaited<ReturnType<typeof loadPdfjsDocument>> | null>(null);
 
     // Load PDF document via pdfjs-dist whenever bytes reference changes
@@ -269,7 +292,7 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => setPageNum((p) => Math.max(1, p - 1))}
+                onClick={() => changePage(pageNum - 1)}
                 disabled={pageNum <= 1}
                 aria-label="Previous PDF page"
                 className="p-1 rounded-lg glass-card disabled:opacity-35 hover:text-blue-600 transition-colors"
@@ -281,7 +304,7 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
               </span>
               <button
                 type="button"
-                onClick={() => setPageNum((p) => Math.min(numPages, p + 1))}
+                onClick={() => changePage(pageNum + 1)}
                 disabled={pageNum >= numPages}
                 aria-label="Next PDF page"
                 className="p-1 rounded-lg glass-card disabled:opacity-35 hover:text-blue-600 transition-colors"
@@ -387,7 +410,7 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
                   key={th.pageNumber}
                   type="button"
                   onClick={() => {
-                    setPageNum(th.pageNumber);
+                    changePage(th.pageNumber);
                     onTogglePageSelect?.(th.pageNumber);
                   }}
                   className={`relative shrink-0 rounded-lg p-1 border transition-all ${
@@ -461,16 +484,61 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
 
                 {visualMeta?.cropMargins && (
                   <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 border-2 border-dashed border-blue-500"
-                    style={{
-                      top: `${Math.min(35, visualMeta.cropMargins.top * 0.25)}%`,
-                      right: `${Math.min(35, visualMeta.cropMargins.right * 0.25)}%`,
-                      bottom: `${Math.min(35, visualMeta.cropMargins.bottom * 0.25)}%`,
-                      left: `${Math.min(35, visualMeta.cropMargins.left * 0.25)}%`,
-                      boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.35)',
+                    aria-hidden={interactiveMode !== 'crop'}
+                    data-swipe-ignore={interactiveMode === 'crop' ? 'true' : undefined}
+                    onPointerDown={(e) => {
+                      if (interactiveMode !== 'crop' || !onChangeCropMargins) return;
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      const parent = e.currentTarget.parentElement;
+                      if (!parent) return;
+                      const rect = parent.getBoundingClientRect();
+                      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+                      cropDragRef.current = { startX: nx, startY: ny, active: true };
                     }}
-                  />
+                    onPointerMove={(e) => {
+                      if (interactiveMode !== 'crop' || !cropDragRef.current?.active || !onChangeCropMargins) return;
+                      const parent = e.currentTarget.parentElement;
+                      if (!parent) return;
+                      const rect = parent.getBoundingClientRect();
+                      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+                      const x0 = Math.min(cropDragRef.current.startX, nx);
+                      const x1 = Math.max(cropDragRef.current.startX, nx);
+                      const y0 = Math.min(cropDragRef.current.startY, ny);
+                      const y1 = Math.max(cropDragRef.current.startY, ny);
+                      if (x1 - x0 < 0.05 || y1 - y0 < 0.05) return;
+                      onChangeCropMargins({
+                        top: Math.round(Math.min(150, y0 * 400)),
+                        bottom: Math.round(Math.min(150, (1 - y1) * 400)),
+                        left: Math.round(Math.min(150, x0 * 400)),
+                        right: Math.round(Math.min(150, (1 - x1) * 400)),
+                      });
+                    }}
+                    onPointerUp={() => {
+                      cropDragRef.current = null;
+                    }}
+                    onPointerCancel={() => {
+                      cropDragRef.current = null;
+                    }}
+                    style={{
+                      top: `${Math.min(37.5, visualMeta.cropMargins.top * 0.25)}%`,
+                      right: `${Math.min(37.5, visualMeta.cropMargins.right * 0.25)}%`,
+                      bottom: `${Math.min(37.5, visualMeta.cropMargins.bottom * 0.25)}%`,
+                      left: `${Math.min(37.5, visualMeta.cropMargins.left * 0.25)}%`,
+                      boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.35)',
+                      touchAction: interactiveMode === 'crop' ? 'none' : undefined,
+                    }}
+                    className={`absolute border-2 border-dashed border-blue-500 ${
+                      interactiveMode === 'crop' ? 'cursor-crosshair z-20' : 'pointer-events-none'
+                    }`}
+                  >
+                    {interactiveMode === 'crop' && (
+                      <span className="pointer-events-none absolute top-1 left-1 px-1.5 py-0.5 rounded bg-blue-600/90 text-white text-[9px] font-mono">
+                        Drag inside to crop
+                      </span>
+                    )}
+                  </div>
                 )}
 
                 {visualMeta?.nUpGrid && (
@@ -550,7 +618,15 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
                 {visualMeta?.batesStamp && (
                   <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute bottom-2 right-3 text-[10px] font-mono font-bold text-rose-700 bg-rose-50/90 px-1.5 py-0.5 rounded border border-rose-300"
+                    className={`pointer-events-none absolute text-[10px] font-mono font-bold text-rose-700 bg-rose-50/90 px-1.5 py-0.5 rounded border border-rose-300 ${
+                      visualMeta.batesStamp.position === 'bottom-left'
+                        ? 'bottom-2 left-3'
+                        : visualMeta.batesStamp.position === 'top-right'
+                        ? 'top-2 right-3'
+                        : visualMeta.batesStamp.position === 'top-left'
+                        ? 'top-2 left-3'
+                        : 'bottom-2 right-3'
+                    }`}
                   >
                     {visualMeta.batesStamp.prefix}
                     {String(visualMeta.batesStamp.startNumber + pageNum - 1).padStart(
@@ -563,10 +639,23 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
                 {visualMeta?.signature && (
                   <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute bottom-4 right-4 px-2.5 py-1.5 rounded border-2 border-blue-600/80 bg-blue-50/90 text-[9px] font-mono text-blue-900 shadow-sm"
+                    className={`pointer-events-none absolute px-2.5 py-1.5 rounded border-2 border-blue-600/80 bg-blue-50/95 text-[9px] font-mono text-blue-900 shadow-sm max-w-[200px] ${
+                      visualMeta.signature.position === 'bottom-left'
+                        ? 'bottom-4 left-4'
+                        : visualMeta.signature.position === 'top-right'
+                        ? 'top-4 right-4'
+                        : 'bottom-4 right-4'
+                    }`}
                   >
-                    <div className="font-bold">Signed: {visualMeta.signature.signerName}</div>
-                    <div className="opacity-80">{visualMeta.signature.reason}</div>
+                    <div className="font-bold truncate">Signed: {visualMeta.signature.signerName}</div>
+                    {visualMeta.signature.signatureDataUrl && (
+                      <img
+                        src={visualMeta.signature.signatureDataUrl}
+                        alt="Handwritten signature"
+                        className="h-6 max-w-full object-contain my-0.5"
+                      />
+                    )}
+                    <div className="opacity-80 truncate">{visualMeta.signature.reason}</div>
                   </div>
                 )}
 

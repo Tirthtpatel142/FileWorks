@@ -29,6 +29,15 @@ import {
   copyTextToClipboard,
   readTextFromClipboard,
 } from '../utils/browserCapabilities';
+import { saveBytesNativelyOrDownload } from '../utils/nativeAndroidBridge';
+
+const FINANCE_DISPLAY_CURRENCIES = ['₹', '$', '€', '£', '¥'] as const;
+const DISPLAY_CURRENCY_KEY = 'fileworks_calc_currency_v1';
+
+function fmtMoney(value: number, symbol: string, decimals = 2): string {
+  const absStr = formatCleanNumber(Math.abs(value), decimals);
+  return value < 0 ? `-${symbol}${absStr}` : `${symbol}${absStr}`;
+}
 import {
   AngleMode,
   formatCleanNumber,
@@ -500,6 +509,33 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
   } | null>(null);
   const [canvasResizeTick, setCanvasResizeTick] = useState<number>(0);
 
+  const [displayCurrency, setDisplayCurrency] = useState<string>(() => {
+    try {
+      const saved = window.localStorage?.getItem(DISPLAY_CURRENCY_KEY);
+      return saved && (FINANCE_DISPLAY_CURRENCIES as readonly string[]).includes(saved) ? saved : '$';
+    } catch {
+      return '$';
+    }
+  });
+  const updateDisplayCurrency = (sym: string) => {
+    setDisplayCurrency(sym);
+    try {
+      window.localStorage?.setItem(DISPLAY_CURRENCY_KEY, sym);
+    } catch {
+      // Ignore storage write errors
+    }
+  };
+  const isCurrencyCalcTool = new Set([
+    'extra-1-apr-monthly',
+    'extra-2-wage-converter',
+    'extra-3-cagr',
+    'extra-4-compound-interest',
+    'extra-7-discount-tax',
+    'extra-8-tip-split',
+    'extra-33-loan-emi',
+    'extra-34-roi-margin',
+  ]).has(activeTool.id);
+
   const FX_CACHE_KEY = 'fileworks_fx_rates_cache_v1';
 
   const initialFx = useMemo<{
@@ -755,14 +791,14 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
       `Input Parameters:`,
       JSON.stringify(toolState, null, 2),
     ].join('\n');
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${activeTool.id}_report.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
-    onNotify?.(`Exported ${activeTool.name} summary (.txt)`);
+    const bytes = new TextEncoder().encode(content);
+    void saveBytesNativelyOrDownload(`${activeTool.id}_report.txt`, 'text/plain;charset=utf-8', bytes).then((res) => {
+      onNotify?.(
+        res.mode === 'android-downloads' && res.savedLocation
+          ? `Saved ${activeTool.id}_report.txt to ${res.savedLocation}`
+          : `Exported ${activeTool.name} summary (.txt)`
+      );
+    });
   };
 
   // Draw 2D Graphing Calculator Canvas (#9) with Asymptote Guard & ResizeObserver Sync
@@ -996,7 +1032,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
               </div>
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Reference Principal / Balance ($)
+                  Reference Principal / Balance ({displayCurrency})
                 </label>
                 <input
                   type="number" inputMode="decimal"
@@ -1037,12 +1073,12 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                 </div>
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">1st Month Interest on Balance</span>
-                  <span className="font-semibold">${formatCleanNumber(monthlyInterestCost, 2)}</span>
+                  <span className="font-semibold">{fmtMoney(monthlyInterestCost, displayCurrency, 2)}</span>
                 </div>
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">1-Year Compounded Interest (EAR)</span>
                   <span className="font-semibold">
-                    ${formatCleanNumber(annualCompoundedInterest, 2)}
+                    {fmtMoney(annualCompoundedInterest, displayCurrency, 2)}
                   </span>
                 </div>
               </div>
@@ -1071,7 +1107,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
       const dailyPay = weeklyPay / 5;
       const monthlyPay = annualGross / 12;
 
-      const summary = `Annual Salary: $${formatCleanNumber(annualGross, 2)} | Hourly Wage: $${formatCleanNumber(hourlyWage, 2)}/hr | Monthly: $${formatCleanNumber(monthlyPay, 2)} | Weekly: $${formatCleanNumber(weeklyPay, 2)}`;
+      const summary = `Annual Salary: ${fmtMoney(annualGross, displayCurrency, 2)} | Hourly Wage: ${fmtMoney(hourlyWage, displayCurrency, 2)}/hr | Monthly: ${fmtMoney(monthlyPay, displayCurrency, 2)} | Weekly: ${fmtMoney(weeklyPay, displayCurrency, 2)}`;
 
       return {
         summaryToCopy: summary,
@@ -1106,8 +1142,8 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
                   {mode === 'annual-to-hourly'
-                    ? 'Annual Gross Salary ($)'
-                    : 'Hourly Wage Rate ($/hr)'}
+                    ? `Annual Gross Salary (${displayCurrency})`
+                    : `Hourly Wage Rate (${displayCurrency}/hr)`}
                 </label>
                 <input
                   type="number" inputMode="decimal"
@@ -1156,32 +1192,32 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                 <div className="p-3 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/70 rounded-lg">
                   <div className="text-xs text-emerald-800 dark:text-emerald-300">Hourly Wage</div>
                   <div className="text-xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300 mt-0.5">
-                    ${formatCleanNumber(hourlyWage, 2)}/hr
+                    {fmtMoney(hourlyWage, displayCurrency, 2)}/hr
                   </div>
                 </div>
                 <div className="p-3 bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/70 rounded-lg">
                   <div className="text-xs text-blue-800 dark:text-blue-300">Annual Gross</div>
                   <div className="text-xl font-bold font-mono tabular-nums text-blue-700 dark:text-blue-300 mt-0.5">
-                    ${formatCleanNumber(annualGross, 2)}/yr
+                    {fmtMoney(annualGross, displayCurrency, 2)}/yr
                   </div>
                 </div>
               </div>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-mono tabular-nums">
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">Monthly Gross (12 mo)</span>
-                  <span className="font-semibold">${formatCleanNumber(monthlyPay, 2)}</span>
+                  <span className="font-semibold">{fmtMoney(monthlyPay, displayCurrency, 2)}</span>
                 </div>
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">Bi-Weekly Paycheck</span>
-                  <span className="font-semibold">${formatCleanNumber(biWeeklyPay, 2)}</span>
+                  <span className="font-semibold">{fmtMoney(biWeeklyPay, displayCurrency, 2)}</span>
                 </div>
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">Weekly Gross</span>
-                  <span className="font-semibold">${formatCleanNumber(weeklyPay, 2)}</span>
+                  <span className="font-semibold">{fmtMoney(weeklyPay, displayCurrency, 2)}</span>
                 </div>
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">Daily Rate (5 days/wk)</span>
-                  <span className="font-semibold">${formatCleanNumber(dailyPay, 2)}</span>
+                  <span className="font-semibold">{fmtMoney(dailyPay, displayCurrency, 2)}</span>
                 </div>
               </div>
             </div>
@@ -1204,7 +1240,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
       const netGain = vn - v0;
 
       const summary = valid
-        ? `CAGR: ${formatCleanNumber(cagrPct, 2)}% | Growth Multiple: ${formatCleanNumber(multiple, 2)}x | Net Gain: $${formatCleanNumber(netGain, 2)}`
+        ? `CAGR: ${formatCleanNumber(cagrPct, 2)}% | Growth Multiple: ${formatCleanNumber(multiple, 2)}x | Net Gain: ${fmtMoney(netGain, displayCurrency, 2)}`
         : 'Enter positive Beginning Value and Years.';
 
       return {
@@ -1271,7 +1307,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                 </div>
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">Absolute Gain (V_n − V_0)</span>
-                  <span className="font-semibold">${formatCleanNumber(netGain, 2)}</span>
+                  <span className="font-semibold">{fmtMoney(netGain, displayCurrency, 2)}</span>
                 </div>
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">Total Return Percentage</span>
@@ -1308,7 +1344,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
         effectivePeriodicRatePct,
       } = ci;
 
-      const summary = `Future Value: $${formatCleanNumber(finalBalance, 2)} | Total Principal: $${formatCleanNumber(totalPrincipalContributed, 2)} | Total Interest Earned: $${formatCleanNumber(totalInterestEarned, 2)}`;
+      const summary = `Future Value: ${fmtMoney(finalBalance, displayCurrency, 2)} | Total Principal: ${fmtMoney(totalPrincipalContributed, displayCurrency, 2)} | Total Interest Earned: ${fmtMoney(totalInterestEarned, displayCurrency, 2)}`;
 
       return {
         summaryToCopy: summary,
@@ -1321,7 +1357,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Initial Principal ($)
+                    Initial Principal ({displayCurrency})
                   </label>
                   <input
                     type="number" inputMode="decimal"
@@ -1379,7 +1415,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Recurring Deposit ($)
+                    Recurring Deposit ({displayCurrency})
                   </label>
                   <input
                     type="number" inputMode="decimal"
@@ -1413,7 +1449,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   Projected Future Value (FV)
                 </div>
                 <div className="text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300 mt-1">
-                  ${formatCleanNumber(finalBalance, 2)}
+                  {fmtMoney(finalBalance, displayCurrency, 2)}
                 </div>
               </div>
 
@@ -1433,14 +1469,14 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">Total Principal Contributed</span>
                   <span className="font-semibold text-blue-600 dark:text-blue-400">
-                    ${formatCleanNumber(totalPrincipalContributed, 2)} (
+                    {fmtMoney(totalPrincipalContributed, displayCurrency, 2)} (
                     {formatCleanNumber(principalSharePct, 1)}%)
                   </span>
                 </div>
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">Total Compound Interest Earned</span>
                   <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                    ${formatCleanNumber(totalInterestEarned, 2)} (
+                    {fmtMoney(totalInterestEarned, displayCurrency, 2)} (
                     {formatCleanNumber(100 - principalSharePct, 1)}%)
                   </span>
                 </div>
@@ -1481,15 +1517,15 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                           `${y},${stepCi.totalPrincipalContributed.toFixed(2)},${stepCi.totalInterestEarned.toFixed(2)},${stepCi.finalBalance.toFixed(2)}`
                         );
                       }
-                      const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
                       if (isGuestMode && onRequireLogin && !onRequireLogin('export CSV schedules')) return;
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = 'compound_schedule_yearly.csv';
-                      a.click();
-                      URL.revokeObjectURL(url);
-                      onNotify?.('Exported Year-by-Year Schedule CSV');
+                      const bytes = new TextEncoder().encode(rows.join('\n'));
+                      void saveBytesNativelyOrDownload('compound_schedule_yearly.csv', 'text/csv;charset=utf-8', bytes).then((res) => {
+                        onNotify?.(
+                          res.mode === 'android-downloads' && res.savedLocation
+                            ? `Saved compound_schedule_yearly.csv to ${res.savedLocation}`
+                            : 'Exported Year-by-Year Schedule CSV'
+                        );
+                      });
                     }}
                     className="px-2.5 py-1 text-[11px] font-mono bg-slate-100 dark:bg-slate-800 hover:bg-emerald-600 hover:text-white rounded flex items-center gap-1 transition-colors"
                   >
@@ -1965,7 +2001,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
       const taxAmount = discountedSubtotal * (taxPct / 100);
       const finalPayable = discountedSubtotal + taxAmount;
 
-      const summary = `Original: $${formatCleanNumber(orig, 2)} | Discount Saved: $${formatCleanNumber(totalSaved, 2)} | Tax: $${formatCleanNumber(taxAmount, 2)} | Final Payable: $${formatCleanNumber(finalPayable, 2)}`;
+      const summary = `Original: ${fmtMoney(orig, displayCurrency, 2)} | Discount Saved: ${fmtMoney(totalSaved, displayCurrency, 2)} | Tax: ${fmtMoney(taxAmount, displayCurrency, 2)} | Final Payable: ${fmtMoney(finalPayable, displayCurrency, 2)}`;
 
       return {
         summaryToCopy: summary,
@@ -1977,7 +2013,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
               </h3>
               <div className="space-y-1">
                 <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Original Retail Price ($)
+                  Original Retail Price ({displayCurrency})
                 </label>
                 <input
                   type="number" inputMode="decimal"
@@ -1998,12 +2034,12 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs"
                   >
                     <option value="percent">Percentage (%)</option>
-                    <option value="fixed">Fixed Amount ($)</option>
+                    <option value="fixed">Fixed Amount ({displayCurrency})</option>
                   </select>
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Discount Value ({dType === 'percent' ? '%' : '$'})
+                    Discount Value ({dType === 'percent' ? '%' : displayCurrency})
                   </label>
                   <input
                     type="number" inputMode="decimal"
@@ -2050,25 +2086,25 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   Final Payable Price
                 </div>
                 <div className="text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300 mt-1">
-                  ${formatCleanNumber(finalPayable, 2)}
+                  {fmtMoney(finalPayable, displayCurrency, 2)}
                 </div>
               </div>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-mono tabular-nums">
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">Original Retail Price</span>
-                  <span className="font-semibold">${formatCleanNumber(orig, 2)}</span>
+                  <span className="font-semibold">{fmtMoney(orig, displayCurrency, 2)}</span>
                 </div>
                 <div className="py-2 flex justify-between text-emerald-600 dark:text-emerald-400">
                   <span>Total Discount Saved</span>
-                  <span className="font-semibold">−${formatCleanNumber(totalSaved, 2)}</span>
+                  <span className="font-semibold">−{fmtMoney(totalSaved, displayCurrency, 2)}</span>
                 </div>
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">Discounted Subtotal</span>
-                  <span className="font-semibold">${formatCleanNumber(discountedSubtotal, 2)}</span>
+                  <span className="font-semibold">{fmtMoney(discountedSubtotal, displayCurrency, 2)}</span>
                 </div>
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">Sales Tax / GST ({taxPct}%)</span>
-                  <span className="font-semibold">+${formatCleanNumber(taxAmount, 2)}</span>
+                  <span className="font-semibold">+{fmtMoney(taxAmount, displayCurrency, 2)}</span>
                 </div>
               </div>
             </div>
@@ -2090,7 +2126,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
       const perPersonTotal = grandTotal / people;
       const perPersonTip = totalTip / people;
 
-      const summary = `Bill: $${formatCleanNumber(bill, 2)} | Tip (${tipPct}%): $${formatCleanNumber(totalTip, 2)} | Total: $${formatCleanNumber(grandTotal, 2)} | Per Person (${people}): $${formatCleanNumber(perPersonTotal, 2)}`;
+      const summary = `Bill: ${fmtMoney(bill, displayCurrency, 2)} | Tip (${tipPct}%): ${fmtMoney(totalTip, displayCurrency, 2)} | Total: ${fmtMoney(grandTotal, displayCurrency, 2)} | Per Person (${people}): ${fmtMoney(perPersonTotal, displayCurrency, 2)}`;
 
       return {
         summaryToCopy: summary,
@@ -2102,7 +2138,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
               </h3>
               <div className="space-y-1">
                 <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Bill Amount ($)
+                  Bill Amount ({displayCurrency})
                 </label>
                 <input
                   type="number" inputMode="decimal"
@@ -2170,24 +2206,24 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     Cost Per Person
                   </div>
                   <div className="text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300 mt-1">
-                    ${formatCleanNumber(perPersonTotal, 2)}
+                    {fmtMoney(perPersonTotal, displayCurrency, 2)}
                   </div>
                 </div>
                 <div className="p-3.5 bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/70 rounded-lg">
                   <div className="text-xs text-blue-800 dark:text-blue-300">Grand Total Bill</div>
                   <div className="text-2xl font-bold font-mono tabular-nums text-blue-700 dark:text-blue-300 mt-1">
-                    ${formatCleanNumber(grandTotal, 2)}
+                    {fmtMoney(grandTotal, displayCurrency, 2)}
                   </div>
                 </div>
               </div>
               <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-mono tabular-nums">
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">Total Tip ({tipPct}%)</span>
-                  <span className="font-semibold">${formatCleanNumber(totalTip, 2)}</span>
+                  <span className="font-semibold">{fmtMoney(totalTip, displayCurrency, 2)}</span>
                 </div>
                 <div className="py-2 flex justify-between">
                   <span className="text-slate-500">Tip Per Person</span>
-                  <span className="font-semibold">${formatCleanNumber(perPersonTip, 2)}</span>
+                  <span className="font-semibold">{fmtMoney(perPersonTip, displayCurrency, 2)}</span>
                 </div>
               </div>
             </div>
@@ -2436,11 +2472,17 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       const canvas = graphCanvasRef.current;
                       if (!canvas) return;
                       const dataUrl = canvas.toDataURL('image/png');
-                      const a = document.createElement('a');
-                      a.href = dataUrl;
-                      a.download = 'forma_2d_graph.png';
-                      a.click();
-                      onNotify?.('Downloaded 2D Graph PNG');
+                      const b64 = dataUrl.split(',')[1] || '';
+                      const bin = atob(b64);
+                      const bytes = new Uint8Array(bin.length);
+                      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                      void saveBytesNativelyOrDownload('fileworks_2d_graph.png', 'image/png', bytes).then((res) => {
+                        onNotify?.(
+                          res.mode === 'android-downloads' && res.savedLocation
+                            ? `Saved fileworks_2d_graph.png to ${res.savedLocation}`
+                            : 'Downloaded 2D Graph PNG'
+                        );
+                      });
                     }}
                     className="px-2.5 py-1 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded flex items-center gap-1"
                   >
@@ -2688,26 +2730,31 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   'tan(',
                   'sqrt(',
                   '^',
+                  'log(',
+                  'ln(',
+                  'pi',
+                  '(',
+                  ')',
                   '7',
                   '8',
                   '9',
-                  '(',
-                  ')',
+                  '*',
+                  '/',
                   '4',
                   '5',
                   '6',
-                  '*',
-                  '/',
+                  '+',
+                  '-',
                   '1',
                   '2',
                   '3',
-                  '+',
-                  '-',
                   '0',
                   '.',
-                  'pi',
+                  'Ans',
+                  '%',
                   '⌫',
                   'C',
+                  '=',
                 ].map((k) => (
                   <button
                     key={k}
@@ -2715,9 +2762,19 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     onClick={() => {
                       if (k === 'C') updateState({ expression: '' });
                       else if (k === '⌫') updateState({ expression: expr.slice(0, -1) });
-                      else appendToken(k);
+                      else if (k === '=') handleCommitToTape();
+                      else if (k === 'Ans') {
+                        const ansTok = (bodmasTape[0]?.result || '0').replace(/,/g, '');
+                        appendToken(ansTok);
+                      } else appendToken(k);
                     }}
-                    className="py-2 px-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 font-semibold transition-colors"
+                    className={`py-2 px-2 rounded-lg font-semibold transition-colors ${
+                      k === '='
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                        : k === 'Ans'
+                        ? 'bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30'
+                        : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
                   >
                     {k}
                   </button>
@@ -3556,7 +3613,14 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                 <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg text-xs">
                   <button
                     type="button"
-                    onClick={() => updateState({ unitSystem: 'metric' })}
+                    onClick={() => {
+                      if (sys === 'metric') return;
+                      updateState({
+                        unitSystem: 'metric',
+                        weightKg: roundClean(weightKg, 1),
+                        heightCm: roundClean(heightM * 100, 1),
+                      });
+                    }}
                     className={`px-2.5 py-1 rounded ${
                       sys === 'metric' ? 'bg-emerald-600 text-white' : 'text-slate-500'
                     }`}
@@ -3565,7 +3629,16 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => updateState({ unitSystem: 'imperial' })}
+                    onClick={() => {
+                      if (sys === 'imperial') return;
+                      const totalIn = Math.round((heightM * 100) / 2.54);
+                      updateState({
+                        unitSystem: 'imperial',
+                        weightLb: roundClean(weightKg * 2.20462262, 1),
+                        heightFt: Math.floor(totalIn / 12),
+                        heightIn: totalIn % 12,
+                      });
+                    }}
                     className={`px-2.5 py-1 rounded ${
                       sys === 'imperial' ? 'bg-emerald-600 text-white' : 'text-slate-500'
                     }`}
@@ -3715,7 +3788,14 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                 <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg text-xs">
                   <button
                     type="button"
-                    onClick={() => updateState({ unitSystem: 'metric' })}
+                    onClick={() => {
+                      if (sys === 'metric') return;
+                      updateState({
+                        unitSystem: 'metric',
+                        weightKg: roundClean(weightKg, 1),
+                        heightCm: roundClean(heightCm, 1),
+                      });
+                    }}
                     className={`px-2.5 py-1 rounded ${
                       sys === 'metric' ? 'bg-emerald-600 text-white' : 'text-slate-500'
                     }`}
@@ -3724,7 +3804,16 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => updateState({ unitSystem: 'imperial' })}
+                    onClick={() => {
+                      if (sys === 'imperial') return;
+                      const totalIn = Math.round(heightCm / 2.54);
+                      updateState({
+                        unitSystem: 'imperial',
+                        weightLb: roundClean(weightKg * 2.20462262, 1),
+                        heightFt: Math.floor(totalIn / 12),
+                        heightIn: totalIn % 12,
+                      });
+                    }}
                     className={`px-2.5 py-1 rounded ${
                       sys === 'imperial' ? 'bg-emerald-600 text-white' : 'text-slate-500'
                     }`}
@@ -3941,7 +4030,17 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                 <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg text-xs">
                   <button
                     type="button"
-                    onClick={() => updateState({ unitSystem: 'metric' })}
+                    onClick={() => {
+                      if (sys === 'metric') return;
+                      updateState({
+                        unitSystem: 'metric',
+                        weightKg: roundClean(effWeightKg, 1),
+                        heightCm: roundClean(effHeightCm, 1),
+                        neckCm: roundClean(effNeckCm, 1),
+                        waistCm: roundClean(effWaistCm, 1),
+                        hipCm: roundClean(effHipCm, 1),
+                      });
+                    }}
                     className={`px-2.5 py-1 rounded ${
                       sys === 'metric' ? 'bg-emerald-600 text-white' : 'text-slate-500'
                     }`}
@@ -3950,7 +4049,19 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => updateState({ unitSystem: 'imperial' })}
+                    onClick={() => {
+                      if (sys === 'imperial') return;
+                      const totalIn = Math.round(effHeightCm / 2.54);
+                      updateState({
+                        unitSystem: 'imperial',
+                        weightLb: roundClean(effWeightKg * 2.20462262, 1),
+                        heightFt: Math.floor(totalIn / 12),
+                        heightIn: totalIn % 12,
+                        neckIn: roundClean(effNeckCm / 2.54, 1),
+                        waistIn: roundClean(effWaistCm / 2.54, 1),
+                        hipIn: roundClean(effHipCm / 2.54, 1),
+                      });
+                    }}
                     className={`px-2.5 py-1 rounded ${
                       sys === 'imperial' ? 'bg-emerald-600 text-white' : 'text-slate-500'
                     }`}
@@ -4196,7 +4307,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
 
       const summary = emiRes.error
         ? emiRes.error
-        : `Loan $${principalAmount.toLocaleString()} @ ${annualRatePercent}% (${tenureYears}y) → Monthly EMI: $${formatCleanNumber(emiRes.monthlyEmi, 2)} | Total Interest: $${formatCleanNumber(emiRes.totalInterest, 2)} | Total Payable: $${formatCleanNumber(emiRes.totalPayment, 2)}`;
+        : `Loan ${fmtMoney(principalAmount, displayCurrency, 0)} @ ${annualRatePercent}% (${tenureYears}y) → Monthly EMI: ${fmtMoney(emiRes.monthlyEmi, displayCurrency, 2)} | Total Interest: ${fmtMoney(emiRes.totalInterest, displayCurrency, 2)} | Total Payable: ${fmtMoney(emiRes.totalPayment, displayCurrency, 2)}`;
 
       return {
         summaryToCopy: summary,
@@ -4210,7 +4321,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
                     <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Loan Principal Amount ($)
+                      Loan Principal Amount ({displayCurrency})
                     </label>
                     <input
                       type="number" inputMode="decimal"
@@ -4250,7 +4361,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   </div>
                   <div className="space-y-1">
                     <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Extra Monthly Prepayment ($)
+                      Extra Monthly Prepayment ({displayCurrency})
                     </label>
                     <input
                       type="number" inputMode="decimal"
@@ -4280,7 +4391,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                           Scheduled Monthly EMI
                         </div>
                         <div className="text-2xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300 mt-1">
-                          ${formatCleanNumber(emiRes.monthlyEmi, 2)}
+                          {fmtMoney(emiRes.monthlyEmi, displayCurrency, 2)}
                         </div>
                       </div>
                       <div className="p-3.5 bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/70 rounded-lg">
@@ -4288,7 +4399,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                           Total Interest Payable
                         </div>
                         <div className="text-2xl font-bold font-mono tabular-nums text-blue-700 dark:text-blue-300 mt-1">
-                          ${formatCleanNumber(emiRes.totalInterest, 2)}
+                          {fmtMoney(emiRes.totalInterest, displayCurrency, 2)}
                         </div>
                       </div>
                     </div>
@@ -4318,7 +4429,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-mono tabular-nums">
                       <div className="py-1.5 flex justify-between">
                         <span className="text-slate-500">Total Principal + Interest</span>
-                        <span className="font-semibold">${formatCleanNumber(emiRes.totalPayment, 2)}</span>
+                        <span className="font-semibold">{fmtMoney(emiRes.totalPayment, displayCurrency, 2)}</span>
                       </div>
                       <div className="py-1.5 flex justify-between">
                         <span className="text-slate-500">Actual Payoff Duration</span>
@@ -4329,7 +4440,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                       {extraMonthlyPayment > 0 && (
                         <div className="py-1.5 flex justify-between text-emerald-600 dark:text-emerald-400">
                           <span>Interest Saved via Prepayment</span>
-                          <span className="font-bold">${formatCleanNumber(emiRes.interestSavedWithExtra, 2)}</span>
+                          <span className="font-bold">{fmtMoney(emiRes.interestSavedWithExtra, displayCurrency, 2)}</span>
                         </div>
                       )}
                     </div>
@@ -4355,14 +4466,14 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                         (r) =>
                           `${r.year},${r.openingBalance.toFixed(2)},${r.principalPaid.toFixed(2)},${r.interestPaid.toFixed(2)},${r.extraPaid.toFixed(2)},${r.closingBalance.toFixed(2)}`
                       );
-                      const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8' });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = 'forma_loan_amortization_schedule.csv';
-                      a.click();
-                      URL.revokeObjectURL(url);
-                      onNotify?.('Exported Loan Amortization Schedule (.CSV)');
+                      const bytes = new TextEncoder().encode([header, ...rows].join('\n'));
+                      void saveBytesNativelyOrDownload('fileworks_loan_amortization_schedule.csv', 'text/csv;charset=utf-8', bytes).then((res) => {
+                        onNotify?.(
+                          res.mode === 'android-downloads' && res.savedLocation
+                            ? `Saved fileworks_loan_amortization_schedule.csv to ${res.savedLocation}`
+                            : 'Exported Loan Amortization Schedule (.CSV)'
+                        );
+                      });
                     }}
                     className="px-2.5 py-1 text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded flex items-center gap-1"
                   >
@@ -4423,7 +4534,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
 
       const summary = roiRes.error
         ? roiRes.error
-        : `Gross Margin: ${formatCleanNumber(roiRes.grossMarginPercent, 2)}% | Markup: ${formatCleanNumber(roiRes.markupPercent, 2)}% | Net Profit: $${formatCleanNumber(roiRes.netProfit, 2)} | ROI: ${formatCleanNumber(roiRes.roiPercent, 2)}% | Break-Even: ${roiRes.breakEvenUnits ?? 'N/A'} units`;
+        : `Gross Margin: ${formatCleanNumber(roiRes.grossMarginPercent, 2)}% | Markup: ${formatCleanNumber(roiRes.markupPercent, 2)}% | Net Profit: ${fmtMoney(roiRes.netProfit, displayCurrency, 2)} | ROI: ${formatCleanNumber(roiRes.roiPercent, 2)}% | Break-Even: ${roiRes.breakEvenUnits ?? 'N/A'} units`;
 
       return {
         summaryToCopy: summary,
@@ -4436,7 +4547,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Variable Unit Cost ($)
+                    Variable Unit Cost ({displayCurrency})
                   </label>
                   <input
                     type="number" inputMode="decimal"
@@ -4449,7 +4560,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Unit Selling Price ($)
+                    Unit Selling Price ({displayCurrency})
                   </label>
                   <input
                     type="number" inputMode="decimal"
@@ -4475,7 +4586,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Fixed Overhead Cost ($)
+                    Fixed Overhead Cost ({displayCurrency})
                   </label>
                   <input
                     type="number" inputMode="decimal"
@@ -4519,7 +4630,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                         {formatCleanNumber(roiRes.roiPercent, 2)}%
                       </div>
                       <div className="text-[11px] font-mono text-blue-700/80 dark:text-blue-400/80 mt-0.5">
-                        Net: ${formatCleanNumber(roiRes.netProfit, 2)}
+                        Net: {fmtMoney(roiRes.netProfit, displayCurrency, 2)}
                       </div>
                     </div>
                   </div>
@@ -4527,21 +4638,21 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs font-mono tabular-nums">
                     <div className="py-1.5 flex justify-between">
                       <span className="text-slate-500">Contribution Margin per Unit</span>
-                      <span className="font-semibold">${formatCleanNumber(roiRes.unitContributionMargin, 2)} / unit</span>
+                      <span className="font-semibold">{fmtMoney(roiRes.unitContributionMargin, displayCurrency, 2)} / unit</span>
                     </div>
                     <div className="py-1.5 flex justify-between">
                       <span className="text-slate-500">Total Gross Revenue ({unitsSold} units)</span>
-                      <span className="font-semibold">${formatCleanNumber(roiRes.totalRevenue, 2)}</span>
+                      <span className="font-semibold">{fmtMoney(roiRes.totalRevenue, displayCurrency, 2)}</span>
                     </div>
                     <div className="py-1.5 flex justify-between">
                       <span className="text-slate-500">Total Cost (Variable + Fixed)</span>
-                      <span className="font-semibold">${formatCleanNumber(roiRes.totalCost, 2)}</span>
+                      <span className="font-semibold">{fmtMoney(roiRes.totalCost, displayCurrency, 2)}</span>
                     </div>
                     <div className="py-1.5 flex justify-between text-emerald-600 dark:text-emerald-400">
                       <span>Break-Even Volume & Revenue</span>
                       <span className="font-bold">
                         {roiRes.breakEvenUnits !== null
-                          ? `${roiRes.breakEvenUnits.toLocaleString()} units ($${formatCleanNumber(roiRes.breakEvenRevenue || 0, 2)})`
+                          ? `${roiRes.breakEvenUnits.toLocaleString()} units (${fmtMoney(roiRes.breakEvenRevenue || 0, displayCurrency, 2)})`
                           : 'Unreachable (Price ≤ Unit Cost)'}
                       </span>
                     </div>
@@ -6436,6 +6547,32 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
         </div>
       </div>
 
+      {/* Persisted Finance Currency Selector Bar */}
+      {isCurrencyCalcTool && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 glass-card rounded-2xl">
+          <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+            <DollarSign className="w-3.5 h-3.5 text-emerald-500" />
+            <span>Display Currency Symbol:</span>
+          </span>
+          <div className="flex items-center gap-1 p-0.5 glass-well rounded-full">
+            {FINANCE_DISPLAY_CURRENCIES.map((sym) => (
+              <button
+                key={sym}
+                type="button"
+                onClick={() => updateDisplayCurrency(sym)}
+                className={`px-2.5 py-0.5 text-xs font-mono font-semibold rounded-full transition-colors ${
+                  displayCurrency === sym
+                    ? 'liquid-glass-pill-emerald font-bold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {sym}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Everyday Quick Preset Chips Bar */}
       {quickPresetButtons.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 px-3.5 py-2.5 glass-card rounded-2xl">
@@ -6493,15 +6630,18 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     (e) =>
                       `"${e.timestamp}","${e.toolId}","${e.toolName.replace(/"/g, '""')}","${e.resultValue.replace(/"/g, '""')}"`
                   );
-                  const blob = new Blob([[csvHeader, ...csvRows].join('\n')], {
-                    type: 'text/csv;charset=utf-8',
+                  const bytes = new TextEncoder().encode([csvHeader, ...csvRows].join('\n'));
+                  void saveBytesNativelyOrDownload(
+                    `${activeTool.id}_calculation_history.csv`,
+                    'text/csv;charset=utf-8',
+                    bytes
+                  ).then((res) => {
+                    onNotify?.(
+                      res.mode === 'android-downloads' && res.savedLocation
+                        ? `Saved ${activeTool.id}_calculation_history.csv to ${res.savedLocation}`
+                        : `Exported calculation history (.CSV)`
+                    );
                   });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `${activeTool.id}_calculation_history.csv`;
-                  a.click();
-                  URL.revokeObjectURL(url);
                 }}
                 className="text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
               >

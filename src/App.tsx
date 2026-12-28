@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, memo, useCallback, Suspens
 import { motion, AnimatePresence } from 'motion/react';
 import { PDFDocument } from 'pdf-lib';
 import JSZip from 'jszip';
+import QRCode from 'qrcode';
 import {
   FileText,
   Image as ImageIcon,
@@ -66,6 +67,7 @@ import {
   ChevronDown,
   GripVertical,
   Lock,
+  EyeOff,
 } from 'lucide-react';
 import {
   FileWorksLogo,
@@ -101,6 +103,7 @@ import {
   extractPagesTextFromPdfBytes,
   extractTextFromAnyFile,
   PdfExecutionResult,
+  IndividualOutputFile,
   PdfVisualSheetMeta,
   buildPdfVisualMeta,
   InputFilePayload,
@@ -282,7 +285,7 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
 async function probeImageDimensions(
   dataUrl: string,
   fileName: string
-): Promise<{ dimensions: string; canRenderAsImg: boolean }> {
+): Promise<{ dimensions: string; canRenderAsImg: boolean; width?: number; height?: number }> {
   const lower = fileName.toLowerCase();
   if (lower.endsWith('.enc')) {
     return { dimensions: 'Encrypted Container (.enc)', canRenderAsImg: false };
@@ -294,6 +297,8 @@ async function probeImageDimensions(
         resolve({
           dimensions: `${img.naturalWidth} × ${img.naturalHeight} px`,
           canRenderAsImg: true,
+          width: img.naturalWidth,
+          height: img.naturalHeight,
         });
       } else {
         resolve({ dimensions: 'Raster Image File', canRenderAsImg: false });
@@ -309,6 +314,201 @@ async function probeImageDimensions(
     img.src = dataUrl;
   });
 }
+
+const COMBINER_TOOL_IDS = new Set([
+  'pdf-1-merge',
+  'pdf-52-compare',
+  'pdf-54-overlay',
+  'img-18-to-pdf',
+  'img-33-collage',
+  'img-34-stitching',
+  'img-35-stacking',
+  'img-42-compare-slider',
+]);
+
+const MULTI_OUTPUT_TOOL_IDS = new Set([
+  'pdf-2-split',
+  'pdf-16-to-image',
+  'pdf-48-extract-images',
+  'img-2-batch-resize',
+  'img-4-batch-crop',
+  'img-8-split',
+  'img-19-gif-to-images',
+  'img-51-social-media-kit',
+]);
+
+const LIVE_DEBOUNCED_IMAGE_PREVIEW_IDS = new Set([
+  'img-20-ai-bg-remove',
+  'img-23-upscaler',
+  'img-24-denoise',
+  'img-25-colorizer',
+  'img-26-docshadow',
+  'img-27-dehaze',
+  'img-40-palette-generator',
+  'img-43-screenshot-frame',
+  'img-46-pixelation',
+  'img-47-artistic',
+  'img-49-glitch-distortion',
+  'img-52-duotone-studio',
+  'img-53-grid-split',
+  'img-55-tile-pattern',
+]);
+
+function getAcceptForTool(tool: StudioTool): string {
+  if (tool.id === 'img-19-gif-to-images') return '.gif,image/gif';
+  if (tool.id === 'img-30-encryption') {
+    return '.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.tiff,.tif,.heif,.avif,.jxl,.ico,.enc,image/*';
+  }
+  if (tool.studio === 'image') {
+    return 'image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.tiff,.tif,.heif,.avif,.jxl,.ico';
+  }
+  if (tool.id === 'pdf-13-from-image') return 'image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg';
+  if (tool.id === 'pdf-14-html-to-pdf' || tool.id === 'pdf-27-html-to-pdf') return '.html,.htm,.txt,.pdf';
+  if (tool.id === 'pdf-15-md-to-pdf' || tool.id === 'pdf-29-markdown-to-pdf') return '.md,.markdown,.txt,.pdf';
+  if (tool.id === 'pdf-23-word-to-pdf') return '.doc,.docx,.txt,.rtf,.pdf';
+  if (tool.id === 'pdf-24-excel-to-pdf') return '.xls,.xlsx,.csv,.txt,.pdf';
+  if (tool.id === 'pdf-25-ppt-to-pdf') return '.ppt,.pptx,.txt,.pdf';
+  if (tool.id === 'pdf-26-xml-to-pdf') return '.xml,.txt,.json,.pdf';
+  if (tool.id === 'pdf-30-text-to-pdf') return '.txt,.log,.csv,.md,.json,.pdf';
+  return '.pdf,application/pdf,.txt,.md,.html,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.xml';
+}
+
+function estimatePdfSplitSummary(pageCount: number, params: Record<string, any>): string {
+  const mode = String(params.splitMode || 'every-page');
+  const total = Math.max(1, pageCount || 1);
+  if (mode === 'every-page') {
+    const shown = Array.from({ length: Math.min(3, total) }, (_, i) => `page_${i + 1}.pdf`).join(', ');
+    return `Will create ${total} separate PDF${total === 1 ? '' : 's'}: ${shown}${total > 3 ? `, ... (+${total - 3} more)` : ''}`;
+  }
+  if (mode === 'chunks') {
+    const n = Math.max(1, Number(params.chunkSize) || 2);
+    const chunks = Math.ceil(total / n);
+    return `Will create ${chunks} PDF chunk${chunks === 1 ? '' : 's'} (${n} page${n === 1 ? '' : 's'} each)`;
+  }
+  const raw = String(params.pageRange || '1-3');
+  const groups = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  const separate = params.separateRanges !== false;
+  if (separate && groups.length > 1) {
+    return `Will create ${groups.length} separate PDF files (${groups.slice(0, 3).join(', ')}${groups.length > 3 ? ', ...' : ''})`;
+  }
+  return `Will combine selected range (${raw}) into 1 PDF`;
+}
+
+function createScaledPreviewDataUrl(sourceUrl: string, maxEdge = 420): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth || 400;
+      const h = img.naturalHeight || 300;
+      const scale = Math.min(1, maxEdge / Math.max(w, h));
+      const tw = Math.max(1, Math.round(w * scale));
+      const th = Math.max(1, Math.round(h * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = tw;
+      canvas.height = th;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(sourceUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, tw, th);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.onerror = () => resolve(sourceUrl);
+    img.src = sourceUrl;
+  });
+}
+
+const PdfSignaturePadCard: React.FC<{
+  signatureDataUrl?: string;
+  onChange: (dataUrl: string) => void;
+}> = ({ signatureDataUrl, onChange }) => {
+  const padRef = useRef<HTMLCanvasElement | null>(null);
+  const drawingRef = useRef(false);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = padRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const rect = canvas.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
+    const y = ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
+    drawingRef.current = true;
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!drawingRef.current) return;
+    const canvas = padRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas.width;
+    const y = ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas.height;
+    ctx.lineTo(x, y);
+    ctx.stroke();
+  };
+
+  const handlePointerUp = () => {
+    if (!drawingRef.current) return;
+    drawingRef.current = false;
+    const canvas = padRef.current;
+    if (canvas) {
+      onChange(canvas.toDataURL('image/png'));
+    }
+  };
+
+  const handleClear = () => {
+    const canvas = padRef.current;
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    onChange('');
+  };
+
+  return (
+    <div className="p-3 glass-well rounded-2xl space-y-2 border border-blue-500/20">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10px] font-mono uppercase tracking-wider text-blue-600 dark:text-blue-400 font-semibold">
+          Draw Handwritten Signature:
+        </span>
+        <div className="flex items-center gap-1.5">
+          {signatureDataUrl && (
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold">
+              Signed ✓
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={handleClear}
+            className="px-2 py-0.5 rounded-full text-[10px] font-mono glass-card hover:text-rose-500 text-slate-600 dark:text-slate-300"
+          >
+            Clear
+          </button>
+        </div>
+      </div>
+      <canvas
+        ref={padRef}
+        width={480}
+        height={130}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        className="w-full h-24 rounded-xl bg-white border border-slate-200 dark:border-slate-700 touch-none cursor-crosshair shadow-inner"
+      />
+    </div>
+  );
+};
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve) => {
@@ -473,31 +673,54 @@ const INTERACTIVE_IMAGE_STAGE_TOOL_IDS = new Set([
 ]);
 
 const LIVE_VISUAL_TOOL_IDS = new Set([
+  'img-1-single-resize',
   'img-3-crop',
   'img-5-rotate-flip',
   'img-6-round-corners',
+  'img-20-ai-bg-remove',
   'img-21-manual-bg-eraser',
   'img-22-spot-heal',
+  'img-23-upscaler',
+  'img-24-denoise',
+  'img-25-colorizer',
+  'img-26-docshadow',
+  'img-27-dehaze',
   'img-32-watermark',
   'img-36-draw-markup',
   'img-39-color-picker',
+  'img-40-palette-generator',
   'img-42-compare-slider',
   'img-43-screenshot-frame',
   'img-45-blur-tools',
   'img-46-pixelation',
   'img-47-artistic',
   'img-48-color-correction',
+  'img-49-glitch-distortion',
+  'img-50-passport-photo',
   'img-52-duotone-studio',
+  'img-53-grid-split',
+  'img-55-tile-pattern',
   'pdf-2-split',
   'pdf-3-reorder',
   'pdf-4-remove-pages',
+  'pdf-5-nup',
   'pdf-6-rotate',
   'pdf-7-crop',
   'pdf-8-extract-pages',
+  'pdf-11-booklet',
+  'pdf-12-headers',
   'pdf-34-add-watermark',
+  'pdf-36-digital-sign',
   'pdf-40-gui-editor',
+  'pdf-41-add-text',
   'pdf-42-add-image',
+  'pdf-43-bates',
   'pdf-44-draw',
+  'pdf-45-annotations',
+  'pdf-58-header-footer',
+  'pdf-59-background',
+  'pdf-64-exhibit-sticker',
+  'pdf-65-dark-mode',
 ]);
 
 function shouldShowToolParam(
@@ -508,7 +731,18 @@ function shouldShowToolParam(
   if (toolId === 'pdf-2-split') {
     const mode = String(toolParams.splitMode || 'every-page');
     if (paramKey === 'chunkSize') return mode === 'chunks';
-    if (paramKey === 'pageRange') return mode === 'range';
+    if (paramKey === 'pageRange' || paramKey === 'separateRanges') return mode === 'range';
+  }
+  if (toolId === 'pdf-36-digital-sign') {
+    if (paramKey === 'customPageRange') return String(toolParams.targetPages || 'last') === 'custom';
+  }
+  if (
+    toolId === 'pdf-40-gui-editor' ||
+    toolId === 'pdf-42-add-image' ||
+    toolId === 'pdf-44-draw' ||
+    toolId === 'pdf-45-annotations'
+  ) {
+    if (paramKey === 'targetPage' && Boolean(toolParams.applyAllPages)) return false;
   }
   if (toolId === 'pdf-5-nup') {
     if (paramKey === 'customCols' || paramKey === 'customRows') {
@@ -761,27 +995,22 @@ function FileWorksWorkspace() {
   const [filesByToolId, setFilesByToolId] = useState<Record<string, WorkspaceFileItem[]>>({});
   const [selectedIdsByToolId, setSelectedIdsByToolId] = useState<Record<string, string[]>>({});
   const [activeFileIdByToolId, setActiveFileIdByToolId] = useState<Record<string, string | null>>({});
-  const [previewDraftByToolId, setPreviewDraftByToolId] = useState<
-    Record<
-      string,
-      {
-        pdf?: PdfExecutionResult;
-        image?: ImageExecutionResult;
-        inputNamesLabel: string;
-        inputBytesTotal: number;
-        orderedItemIds: string[];
-        isMultiFile: boolean;
-        elapsedMs: number;
-      }
-    >
-  >({});
   const [approvedOutputByToolId, setApprovedOutputByToolId] = useState<Record<string, boolean>>({});
   const [resultByToolId, setResultByToolId] = useState<
     Record<string, { pdf?: PdfExecutionResult; image?: ImageExecutionResult }>
   >({});
+  const [individualFilesByToolId, setIndividualFilesByToolId] = useState<
+    Record<string, IndividualOutputFile[]>
+  >({});
   const [zipEntriesByToolId, setZipEntriesByToolId] = useState<
     Record<string, { name: string; sizeBytes: number; bytes: Uint8Array }[]>
   >({});
+  const [liveImagePreviewByToolId, setLiveImagePreviewByToolId] = useState<
+    Record<string, ImageExecutionResult>
+  >({});
+  const [revealedPasswordKeys, setRevealedPasswordKeys] = useState<Record<string, boolean>>({});
+  const [pdfStagePageByToolId, setPdfStagePageByToolId] = useState<Record<string, number>>({});
+  const [outputFilenameEdit, setOutputFilenameEdit] = useState<string>('');
 
   // Dedicated Stamp Image store for PDF Tool #42 (Add Image / Logo to PDF)
   const [stampImages, setStampImages] = useState<WorkspaceFileItem[]>([]);
@@ -837,7 +1066,7 @@ function FileWorksWorkspace() {
   const [apkResolution, setApkResolution] = useState<ApkReleaseResolution | null>(null);
   const scrollProgressBarRef = useRef<HTMLDivElement>(null);
   const scrollRafIdRef = useRef<number | null>(null);
-  const [inToolViewTab, setInToolViewTab] = useState<'settings' | 'preview' | 'output'>('settings');
+  const [inToolViewTab, setInToolViewTab] = useState<'settings' | 'output'>('settings');
   const [tabSlideDir, setTabSlideDir] = useState<1 | -1>(1);
   const [dragOverQueueIdx, setDragOverQueueIdx] = useState<number | null>(null);
   const [runCompletedFlash, setRunCompletedFlash] = useState<boolean>(false);
@@ -883,6 +1112,12 @@ function FileWorksWorkspace() {
   const selectToolHandlerRef = useRef<(tool: StudioTool) => void>(() => {});
   const togglePinHandlerRef = useRef<(toolId: string, e?: React.MouseEvent) => void>(() => {});
   const hydratedUidRef = useRef<string | null>(null);
+  const prevAuthUidRef = useRef<string | null>(null);
+  const inMemoryFilesRef = useRef(filesByToolId);
+  const inMemoryResultsRef = useRef(resultByToolId);
+  inMemoryFilesRef.current = filesByToolId;
+  inMemoryResultsRef.current = resultByToolId;
+  const scaledPreviewCacheRef = useRef<Record<string, string>>({});
   const [hydratedPrefsUid, setHydratedPrefsUid] = useState<string | null>(null);
 
   useEffect(() => {
@@ -987,10 +1222,13 @@ function FileWorksWorkspace() {
     setFilesByToolId({});
     setSelectedIdsByToolId({});
     setActiveFileIdByToolId({});
-    setPreviewDraftByToolId({});
     setApprovedOutputByToolId({});
     setResultByToolId({});
+    setIndividualFilesByToolId({});
     setZipEntriesByToolId({});
+    setLiveImagePreviewByToolId({});
+    setPdfStagePageByToolId({});
+    setOutputFilenameEdit('');
     setStampImages([]);
     setSelectedStampImageId('');
     setPipelineFiles([]);
@@ -1027,32 +1265,48 @@ function FileWorksWorkspace() {
     syncNativeSystemBars(isDark);
   }, [isDark]);
 
+  const preserveGuestWorkspaceOnAuthRef = useRef<boolean>(false);
+
   const applyLoadedSnapshot = (
     uid: string,
     snap: Awaited<ReturnType<typeof loadUserWorkspaceSnapshot>> | null
   ) => {
+    const keepGuestActive = preserveGuestWorkspaceOnAuthRef.current;
+    preserveGuestWorkspaceOnAuthRef.current = false;
     if (snap) {
-      setFilesByToolId(snap.filesByToolId || {});
-      setSelectedIdsByToolId(snap.selectedIdsByToolId || {});
-      setActiveFileIdByToolId(snap.activeFileIdByToolId || {});
-      setResultByToolId(snap.resultByToolId || {});
-      setStampImages(snap.stampImages || []);
-      setSelectedStampImageId(snap.selectedStampImageId || '');
-      setImportedHistory(snap.importedHistory || []);
-      setCompletedOutputs(snap.completedOutputs || []);
-      setAuditLogs(snap.auditLogs || []);
-      setPipelineFiles(snap.pipelineFiles || []);
-      setPipelineSummary(snap.pipelineSummary || null);
-      setPipelineLastResult(snap.pipelineLastResult || null);
+      if (keepGuestActive) {
+        setFilesByToolId((prev) => ({ ...(snap.filesByToolId || {}), ...prev }));
+        setSelectedIdsByToolId((prev) => ({ ...(snap.selectedIdsByToolId || {}), ...prev }));
+        setActiveFileIdByToolId((prev) => ({ ...(snap.activeFileIdByToolId || {}), ...prev }));
+        setResultByToolId((prev) => ({ ...(snap.resultByToolId || {}), ...prev }));
+        setImportedHistory((prev) => [...prev, ...(snap.importedHistory || [])]);
+        setCompletedOutputs((prev) => [...prev, ...(snap.completedOutputs || [])]);
+        setAuditLogs((prev) => [...prev, ...(snap.auditLogs || [])]);
+      } else {
+        setFilesByToolId(snap.filesByToolId || {});
+        setSelectedIdsByToolId(snap.selectedIdsByToolId || {});
+        setActiveFileIdByToolId(snap.activeFileIdByToolId || {});
+        setResultByToolId(snap.resultByToolId || {});
+        setStampImages(snap.stampImages || []);
+        setSelectedStampImageId(snap.selectedStampImageId || '');
+        setImportedHistory(snap.importedHistory || []);
+        setCompletedOutputs(snap.completedOutputs || []);
+        setAuditLogs(snap.auditLogs || []);
+        setPipelineFiles(snap.pipelineFiles || []);
+        setPipelineSummary(snap.pipelineSummary || null);
+        setPipelineLastResult(snap.pipelineLastResult || null);
+      }
     }
     setHydratedUid(uid);
   };
 
-  // Hydrate strictly per user.uid on sign-in, or wipe on sign-out (defers heavy snapshot hydration until logo flight settles)
+  // Hydrate strictly per user.uid on sign-in, preserve active Guest workspace across login, or wipe on sign-out
   useEffect(() => {
     let cancelled = false;
     deferredSnapshotRef.current = null;
     if (!user?.uid) {
+      prevAuthUidRef.current = null;
+      preserveGuestWorkspaceOnAuthRef.current = false;
       hydratedUidRef.current = null;
       setHydratedPrefsUid(null);
       setHydratedUid(null);
@@ -1061,11 +1315,18 @@ function FileWorksWorkspace() {
     }
 
     const uid = user.uid;
+    const wasGuestWithWork =
+      prevAuthUidRef.current === null &&
+      (Object.keys(inMemoryFilesRef.current).length > 0 ||
+        Object.keys(inMemoryResultsRef.current).length > 0);
+    prevAuthUidRef.current = uid;
+    preserveGuestWorkspaceOnAuthRef.current = wasGuestWithWork;
     hydratedUidRef.current = null;
     setHydratedPrefsUid(null);
     setHydratedUid(null);
-    // Start from a clean slate before hydrating this user's own profile
-    wipeAllInMemoryWorkspaceState();
+    if (!wasGuestWithWork) {
+      wipeAllInMemoryWorkspaceState();
+    }
 
     const prefs = loadUserPreferences(uid);
     setPinnedToolIds(prefs.pinnedToolIds || []);
@@ -1209,21 +1470,16 @@ function FileWorksWorkspace() {
     toolFiles.find((f) => f.id === toolActiveFileId) || toolFiles[0] || null;
   const toolPdfResult = resultByToolId[activeTool.id]?.pdf || null;
   const toolImageResult = resultByToolId[activeTool.id]?.image || null;
+  const toolIndividualFiles = individualFilesByToolId[activeTool.id] || [];
   const toolZipEntries = zipEntriesByToolId[activeTool.id] || [];
-  const activePreviewDraft = previewDraftByToolId[activeTool.id] || null;
-  const isApprovedOutput = Boolean(approvedOutputByToolId[activeTool.id]);
-  const stagePdfResult =
-    inToolViewTab === 'output' && isApprovedOutput
-      ? toolPdfResult
-      : inToolViewTab === 'preview'
-      ? activePreviewDraft?.pdf || null
-      : null;
+  const isApprovedOutput = Boolean(
+    approvedOutputByToolId[activeTool.id] &&
+      (activeSection === 'pdf' ? toolPdfResult : toolImageResult)
+  );
+  const stagePdfResult = inToolViewTab === 'output' ? toolPdfResult : null;
+  const liveImagePreview = liveImagePreviewByToolId[activeTool.id] || null;
   const stageImageResult =
-    inToolViewTab === 'output' && isApprovedOutput
-      ? toolImageResult
-      : inToolViewTab === 'preview'
-      ? activePreviewDraft?.image || null
-      : null;
+    inToolViewTab === 'output' ? toolImageResult : liveImagePreview;
   const toolParams =
     paramsByToolId[activeTool.id] ||
     savedToolParamPresets[activeTool.id] ||
@@ -1239,15 +1495,36 @@ function FileWorksWorkspace() {
       savedToolParamPresets[activeTool.id] ||
       buildDefaultParams(activeTool);
     if (snapshot[key] === value) return;
-    setPreviewDraftByToolId((prev) => {
-      if (!prev[activeTool.id]) return prev;
-      const copy = { ...prev };
-      delete copy[activeTool.id];
-      return copy;
-    });
-    setApprovedOutputByToolId((prev) =>
-      prev[activeTool.id] ? { ...prev, [activeTool.id]: false } : prev
-    );
+
+    const mergedUpdates: Record<string, any> = { [key]: value };
+    if (activeTool.id === 'img-1-single-resize' && Boolean(snapshot.lockAspect)) {
+      const ratio =
+        Number(snapshot._sourceRatio) > 0
+          ? Number(snapshot._sourceRatio)
+          : (Number(snapshot.width) || 1920) / Math.max(1, Number(snapshot.height) || 1080);
+      if (key === 'width' && typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        mergedUpdates.height = Math.max(1, Math.round(value / ratio));
+      } else if (key === 'height' && typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        mergedUpdates.width = Math.max(1, Math.round(value * ratio));
+      }
+    }
+
+    if (
+      key === 'targetPage' &&
+      typeof value === 'number' &&
+      Number.isFinite(value) &&
+      value >= 1 &&
+      (activeTool.id === 'pdf-40-gui-editor' ||
+        activeTool.id === 'pdf-42-add-image' ||
+        activeTool.id === 'pdf-44-draw' ||
+        activeTool.id === 'pdf-45-annotations')
+    ) {
+      setPdfStagePageByToolId((prev) => ({
+        ...prev,
+        [activeTool.id]: Math.round(value),
+      }));
+    }
+
     setParamHistoryByToolId((prevHist) => {
       const cur = prevHist[activeTool.id] || { past: [], future: [] };
       return {
@@ -1262,7 +1539,7 @@ function FileWorksWorkspace() {
       ...prev,
       [activeTool.id]: {
         ...snapshot,
-        [key]: value,
+        ...mergedUpdates,
       },
     }));
   };
@@ -1274,15 +1551,6 @@ function FileWorksWorkspace() {
       buildDefaultParams(activeTool);
     const hasChanges = Object.entries(updates).some(([k, v]) => snapshot[k] !== v);
     if (!hasChanges) return;
-    setPreviewDraftByToolId((prev) => {
-      if (!prev[activeTool.id]) return prev;
-      const copy = { ...prev };
-      delete copy[activeTool.id];
-      return copy;
-    });
-    setApprovedOutputByToolId((prev) =>
-      prev[activeTool.id] ? { ...prev, [activeTool.id]: false } : prev
-    );
     setParamHistoryByToolId((prevHist) => {
       const cur = prevHist[activeTool.id] || { past: [], future: [] };
       return {
@@ -1690,10 +1958,6 @@ function FileWorksWorkspace() {
       return true;
     }
     if ((activeSection === 'pdf' || activeSection === 'image') && viewMode === 'workbench') {
-      if (inToolViewTab === 'preview') {
-        handleCancelPreview();
-        return true;
-      }
       if (inToolViewTab === 'output') {
         handleSwitchStepTab('settings');
         return true;
@@ -2021,6 +2285,7 @@ function FileWorksWorkspace() {
     setIsMobileInspectorSheetOpen(false);
     setTabSlideDir(-1);
     setInToolViewTab('settings');
+    setOutputFilenameEdit('');
     setRunCompletedFlash(false);
     setStageRotateDeg(0);
     setStageFlipH(false);
@@ -2225,6 +2490,10 @@ function FileWorksWorkspace() {
 
     for (let i = 0; i < filesToProcess.length; i++) {
       const file = filesToProcess[i];
+      if (file.size === 0) {
+        pushToast(`Skipped empty 0-byte file "${file.name}". Please choose a valid file.`, 'warning');
+        continue;
+      }
       const buf = await file.arrayBuffer();
       const bytes = new Uint8Array(buf);
       const lower = file.name.toLowerCase();
@@ -2236,7 +2505,18 @@ function FileWorksWorkspace() {
 
       if (isImageStudioUpload || isImageExtOrMime) {
         const dataUrl = await readFileAsDataUrl(file);
-        const { dimensions, canRenderAsImg } = await probeImageDimensions(dataUrl, file.name);
+        const { dimensions, canRenderAsImg, width: natW, height: natH } = await probeImageDimensions(dataUrl, file.name);
+        if (targetTool.id === 'img-1-single-resize' && i === 0 && natW && natH) {
+          setParamsByToolId((prev) => ({
+            ...prev,
+            [targetTool.id]: {
+              ...(prev[targetTool.id] || buildDefaultParams(targetTool)),
+              width: natW,
+              height: natH,
+              _sourceRatio: natW / Math.max(1, natH),
+            },
+          }));
+        }
         const id = `file-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
         const item: WorkspaceFileItem = {
           id,
@@ -2270,6 +2550,27 @@ function FileWorksWorkspace() {
           try {
             const loadedDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
             actualPageCount = Math.max(1, loadedDoc.getPageCount());
+            if (targetTool.id === 'pdf-55-metadata' && i === 0) {
+              const docTitle = loadedDoc.getTitle();
+              const docAuthor = loadedDoc.getAuthor();
+              const docSubject = loadedDoc.getSubject();
+              const docKeywords = loadedDoc.getKeywords();
+              if (docTitle || docAuthor || docSubject || docKeywords) {
+                setParamsByToolId((prev) => {
+                  const base = prev[targetTool.id] || buildDefaultParams(targetTool);
+                  return {
+                    ...prev,
+                    [targetTool.id]: {
+                      ...base,
+                      ...(docTitle ? { title: docTitle } : {}),
+                      ...(docAuthor ? { author: docAuthor } : {}),
+                      ...(docSubject ? { subject: docSubject } : {}),
+                      ...(docKeywords ? { keywords: docKeywords } : {}),
+                    },
+                  };
+                });
+              }
+            }
           } catch {
             actualPageCount = 1;
           }
@@ -2350,18 +2651,25 @@ function FileWorksWorkspace() {
       }));
     }
 
-    // Reset previous draft/output for this tool when new input arrives
-    setPreviewDraftByToolId((prev) => {
+    // Reset previous output for this tool when new input arrives
+    setApprovedOutputByToolId((prev) => ({ ...prev, [targetTool.id]: false }));
+    setPdfStagePageByToolId((prev) => ({ ...prev, [targetTool.id]: 1 }));
+    if (targetTool.id === activeTool.id) {
+      setTabSlideDir(-1);
+      setInToolViewTab('settings');
+      setOutputFilenameEdit('');
+    }
+    setResultByToolId((prev) => {
       const copy = { ...prev };
       delete copy[targetTool.id];
       return copy;
     });
-    setApprovedOutputByToolId((prev) => ({ ...prev, [targetTool.id]: false }));
-    if (targetTool.id === activeTool.id) {
-      setTabSlideDir(-1);
-      setInToolViewTab('settings');
-    }
-    setResultByToolId((prev) => {
+    setIndividualFilesByToolId((prev) => {
+      const copy = { ...prev };
+      delete copy[targetTool.id];
+      return copy;
+    });
+    setLiveImagePreviewByToolId((prev) => {
       const copy = { ...prev };
       delete copy[targetTool.id];
       return copy;
@@ -2500,13 +2808,13 @@ function FileWorksWorkspace() {
     setFilesByToolId((prev) => ({ ...prev, [target.id]: [clonedItem] }));
     setSelectedIdsByToolId((prev) => ({ ...prev, [target.id]: [clonedId] }));
     setActiveFileIdByToolId((prev) => ({ ...prev, [target.id]: clonedId }));
-    setPreviewDraftByToolId((prev) => {
+    setApprovedOutputByToolId((prev) => ({ ...prev, [target.id]: false }));
+    setResultByToolId((prev) => {
       const copy = { ...prev };
       delete copy[target.id];
       return copy;
     });
-    setApprovedOutputByToolId((prev) => ({ ...prev, [target.id]: false }));
-    setResultByToolId((prev) => {
+    setIndividualFilesByToolId((prev) => {
       const copy = { ...prev };
       delete copy[target.id];
       return copy;
@@ -2529,12 +2837,12 @@ function FileWorksWorkspace() {
       ...prev,
       [tid]: (prev[tid] || []).filter((id) => id !== fileId),
     }));
-    setPreviewDraftByToolId((prev) => {
+    setApprovedOutputByToolId((prev) => ({ ...prev, [tid]: false }));
+    setLiveImagePreviewByToolId((prev) => {
       const copy = { ...prev };
       delete copy[tid];
       return copy;
     });
-    setApprovedOutputByToolId((prev) => ({ ...prev, [tid]: false }));
   };
 
   const handleClearToolFiles = () => {
@@ -2548,15 +2856,21 @@ function FileWorksWorkspace() {
       removedIds.forEach((id) => delete next[id]);
       return next;
     });
-    setPreviewDraftByToolId((prev) => {
+    setApprovedOutputByToolId((prev) => ({ ...prev, [tid]: false }));
+    setTabSlideDir(-1);
+    setInToolViewTab('settings');
+    setOutputFilenameEdit('');
+    setResultByToolId((prev) => {
       const copy = { ...prev };
       delete copy[tid];
       return copy;
     });
-    setApprovedOutputByToolId((prev) => ({ ...prev, [tid]: false }));
-    setTabSlideDir(-1);
-    setInToolViewTab('settings');
-    setResultByToolId((prev) => {
+    setIndividualFilesByToolId((prev) => {
+      const copy = { ...prev };
+      delete copy[tid];
+      return copy;
+    });
+    setLiveImagePreviewByToolId((prev) => {
       const copy = { ...prev };
       delete copy[tid];
       return copy;
@@ -2571,8 +2885,8 @@ function FileWorksWorkspace() {
     }
   };
 
-  const handleSwitchStepTab = (nextTab: 'settings' | 'preview' | 'output') => {
-    const order = { settings: 0, preview: 1, output: 2 } as const;
+  const handleSwitchStepTab = (nextTab: 'settings' | 'output') => {
+    const order = { settings: 0, output: 1 } as const;
     setTabSlideDir(order[nextTab] >= order[inToolViewTab] ? 1 : -1);
     setInToolViewTab(nextTab);
   };
@@ -2611,33 +2925,7 @@ function FileWorksWorkspace() {
     pushToast('Processing canceled', 'info');
   };
 
-  const handleCancelPreview = () => {
-    const tid = activeTool.id;
-    if (activeAbortRef.current) {
-      activeAbortRef.current.abort();
-      activeAbortRef.current = null;
-    }
-    revokeTempPreviewUrls();
-    setIsProcessing(false);
-    setWorkerProgress(0);
-    setPreviewDraftByToolId((prev) => {
-      const copy = { ...prev };
-      delete copy[tid];
-      return copy;
-    });
-    setBatchQueueStatusByFileId((prev) => {
-      const next = { ...prev };
-      toolFiles.forEach((f) => {
-        if (next[f.id] === 'processing') next[f.id] = 'queued';
-      });
-      return next;
-    });
-    setTabSlideDir(-1);
-    setInToolViewTab('settings');
-    triggerNativeHaptic('tap');
-  };
-
-  const handlePreviewResult = async () => {
+  const handleRunActiveTool = async () => {
     if (activeAbortRef.current) {
       activeAbortRef.current.abort();
     }
@@ -2649,11 +2937,13 @@ function FileWorksWorkspace() {
     setIsProcessing(true);
     setWorkerProgress(12);
     setErrorMessage(null);
-    setApprovedOutputByToolId((prev) => ({ ...prev, [tid]: false }));
-    setTabSlideDir(1);
-    setInToolViewTab('preview');
+
+    if (completionAlertsEnabled && getNotificationPermissionState() === 'default') {
+      void requestCompletionNotificationPermission();
+    }
 
     try {
+      const nowTime = new Date().toTimeString().slice(0, 8);
       if (activeTool.studio === 'pdf') {
         const orderedSelectedItems: WorkspaceFileItem[] = [];
         for (const id of toolSelectedIds) {
@@ -2727,17 +3017,33 @@ function FileWorksWorkspace() {
         const elapsedMs = Math.max(8, Math.round(performance.now() - t0));
 
         setWorkerProgress(100);
-        setPreviewDraftByToolId((prev) => ({
+        setResultByToolId((prev) => ({ ...prev, [tid]: { pdf: res } }));
+        setIndividualFilesByToolId((prev) => ({
           ...prev,
-          [tid]: {
-            pdf: res,
-            inputNamesLabel,
-            inputBytesTotal: totalInputBytes,
-            orderedItemIds: orderedSelectedItems.map((it) => it.id),
-            isMultiFile: selectedFilesPayload.length > 1,
-            elapsedMs,
-          },
+          [tid]: res.individualFiles || [],
         }));
+        if (tid === 'pdf-53-auto-rename') {
+          setOutputFilenameEdit(res.fileName);
+        }
+
+        if (res.fileName.toLowerCase().endsWith('.zip') || res.mimeType.includes('zip')) {
+          try {
+            const loadedZip = await JSZip.loadAsync(res.outputBytes);
+            const entries: { name: string; sizeBytes: number; bytes: Uint8Array }[] = [];
+            for (const [entryName, zipObj] of Object.entries(loadedZip.files)) {
+              if (!zipObj.dir) {
+                const raw = await zipObj.async('uint8array');
+                entries.push({ name: entryName, sizeBytes: raw.byteLength, bytes: raw });
+              }
+            }
+            setZipEntriesByToolId((prev) => ({ ...prev, [tid]: entries }));
+          } catch {
+            setZipEntriesByToolId((prev) => ({ ...prev, [tid]: [] }));
+          }
+        } else {
+          setZipEntriesByToolId((prev) => ({ ...prev, [tid]: [] }));
+        }
+
         if (orderedSelectedItems.length > 0) {
           setBatchQueueStatusByFileId((prev) => {
             const next = { ...prev };
@@ -2747,7 +3053,55 @@ function FileWorksWorkspace() {
             return next;
           });
         }
-        triggerNativeHaptic('tick');
+
+        setCompletedOutputs((prev) => [
+          {
+            id: `out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            fileName: res.fileName,
+            mimeType: res.mimeType,
+            outputBytes: res.outputBytes,
+            sizeBytes: res.outputBytes.byteLength,
+            completedAt: nowTime,
+            studio: 'PDF',
+            toolNumber: activeTool.number,
+            toolName: activeTool.name,
+            pageCount: res.pageCount,
+            previewText: res.previewText,
+            summary: res.summary,
+          },
+          ...prev,
+        ]);
+
+        setAuditLogs((prev) => [
+          {
+            id: `log-${Date.now()}`,
+            timestamp: nowTime,
+            studio: 'PDF',
+            toolNumber: activeTool.number,
+            toolName: activeTool.name,
+            inputName: inputNamesLabel,
+            inputBytes: totalInputBytes,
+            outputName: res.fileName,
+            outputBytes: res.outputBytes.byteLength,
+            durationMs: elapsedMs,
+            status: 'Completed',
+          },
+          ...prev,
+        ]);
+
+        sendCompletionNotification({
+          studio: 'PDF',
+          toolName: activeTool.name,
+          fileName: res.fileName,
+          isMultiFile: selectedFilesPayload.length > 1 || (res.individualFiles?.length || 0) > 1,
+          enabledByUser: completionAlertsEnabled,
+        });
+        if (completionAlertsEnabled || (res.individualFiles?.length || 0) > 1) {
+          pushToast(
+            `FileWorks — Ready: ${res.fileName}`,
+            'success'
+          );
+        }
       } else {
         const isStandalone = STANDALONE_IMAGE_TOOL_IDS.has(tid);
         const orderedImages: WorkspaceFileItem[] = [];
@@ -2834,17 +3188,30 @@ function FileWorksWorkspace() {
             : orderedImages[0].name;
 
         setWorkerProgress(100);
-        setPreviewDraftByToolId((prev) => ({
+        setResultByToolId((prev) => ({ ...prev, [tid]: { image: res } }));
+        setIndividualFilesByToolId((prev) => ({
           ...prev,
-          [tid]: {
-            image: res,
-            inputNamesLabel,
-            inputBytesTotal,
-            orderedItemIds: orderedImages.map((it) => it.id),
-            isMultiFile: orderedImages.length > 1,
-            elapsedMs,
-          },
+          [tid]: res.individualFiles || [],
         }));
+
+        if (res.fileName.toLowerCase().endsWith('.zip') || res.mimeType.includes('zip')) {
+          try {
+            const loadedZip = await JSZip.loadAsync(res.outputBytes);
+            const entries: { name: string; sizeBytes: number; bytes: Uint8Array }[] = [];
+            for (const [entryName, zipObj] of Object.entries(loadedZip.files)) {
+              if (!zipObj.dir) {
+                const raw = await zipObj.async('uint8array');
+                entries.push({ name: entryName, sizeBytes: raw.byteLength, bytes: raw });
+              }
+            }
+            setZipEntriesByToolId((prev) => ({ ...prev, [tid]: entries }));
+          } catch {
+            setZipEntriesByToolId((prev) => ({ ...prev, [tid]: [] }));
+          }
+        } else {
+          setZipEntriesByToolId((prev) => ({ ...prev, [tid]: [] }));
+        }
+
         if (orderedImages.length > 0) {
           setBatchQueueStatusByFileId((prev) => {
             const next = { ...prev };
@@ -2854,7 +3221,66 @@ function FileWorksWorkspace() {
             return next;
           });
         }
-        triggerNativeHaptic('tick');
+
+        setCompletedOutputs((prev) => [
+          {
+            id: `out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            fileName: res.fileName,
+            mimeType: res.mimeType,
+            outputBytes: res.outputBytes,
+            sizeBytes: res.outputBytes.byteLength,
+            completedAt: nowTime,
+            studio: 'IMAGE',
+            toolNumber: activeTool.number,
+            toolName: activeTool.name,
+            imageDataUrl: res.mimeType.startsWith('image/') ? res.outputDataUrl : undefined,
+            summary: res.summary,
+          },
+          ...prev,
+        ]);
+
+        setAuditLogs((prev) => [
+          {
+            id: `log-${Date.now()}`,
+            timestamp: nowTime,
+            studio: 'IMAGE',
+            toolNumber: activeTool.number,
+            toolName: activeTool.name,
+            inputName: inputNamesLabel,
+            inputBytes: inputBytesTotal,
+            outputName: res.fileName,
+            outputBytes: res.outputBytes.byteLength,
+            durationMs: elapsedMs,
+            status: 'Completed',
+          },
+          ...prev,
+        ]);
+
+        sendCompletionNotification({
+          studio: 'IMAGE',
+          toolName: activeTool.name,
+          fileName: res.fileName,
+          isMultiFile: orderedImages.length > 1 || (res.individualFiles?.length || 0) > 1,
+          enabledByUser: completionAlertsEnabled,
+        });
+        if (completionAlertsEnabled || (res.individualFiles?.length || 0) > 1) {
+          pushToast(
+            `FileWorks — Ready: ${res.fileName}`,
+            'success'
+          );
+        }
+      }
+
+      setApprovedOutputByToolId((prev) => ({ ...prev, [tid]: true }));
+      setRunCompletedFlash(true);
+      triggerNativeHaptic('success');
+      handleSwitchStepTab('output');
+      window.setTimeout(() => setRunCompletedFlash(false), 2200);
+
+      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+        setTimeout(() => {
+          outputBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 120);
       }
     } catch (err: any) {
       if (controller.signal.aborted || err?.name === 'AbortError') return;
@@ -2866,179 +3292,11 @@ function FileWorksWorkspace() {
         });
         return next;
       });
-      setErrorMessage(err?.message || 'An unexpected error occurred while preparing preview.');
-      setTabSlideDir(-1);
-      setInToolViewTab('settings');
+      setErrorMessage(err?.message || 'An unexpected error occurred while processing.');
     } finally {
       if (!controller.signal.aborted) {
         setIsProcessing(false);
       }
-    }
-  };
-
-  const handleApprovePreviewOutput = async () => {
-    if (!requireAuthForAction('finalize and download output')) return;
-    const tid = activeTool.id;
-    const draft = previewDraftByToolId[tid];
-    if (!draft) {
-      await handlePreviewResult();
-      return;
-    }
-
-    if (completionAlertsEnabled && getNotificationPermissionState() === 'default') {
-      void requestCompletionNotificationPermission();
-    }
-
-    const nowTime = new Date().toTimeString().slice(0, 8);
-    if (draft.pdf) {
-      const res = draft.pdf;
-      setResultByToolId((prev) => ({ ...prev, [tid]: { pdf: res } }));
-      if (res.fileName.toLowerCase().endsWith('.zip') || res.mimeType.includes('zip')) {
-        try {
-          const loadedZip = await JSZip.loadAsync(res.outputBytes);
-          const entries: { name: string; sizeBytes: number; bytes: Uint8Array }[] = [];
-          for (const [entryName, zipObj] of Object.entries(loadedZip.files)) {
-            if (!zipObj.dir) {
-              const raw = await zipObj.async('uint8array');
-              entries.push({ name: entryName, sizeBytes: raw.byteLength, bytes: raw });
-            }
-          }
-          setZipEntriesByToolId((prev) => ({ ...prev, [tid]: entries }));
-        } catch {
-          setZipEntriesByToolId((prev) => ({ ...prev, [tid]: [] }));
-        }
-      } else {
-        setZipEntriesByToolId((prev) => ({ ...prev, [tid]: [] }));
-      }
-
-      setCompletedOutputs((prev) => [
-        {
-          id: `out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          fileName: res.fileName,
-          mimeType: res.mimeType,
-          outputBytes: res.outputBytes,
-          sizeBytes: res.outputBytes.byteLength,
-          completedAt: nowTime,
-          studio: 'PDF',
-          toolNumber: activeTool.number,
-          toolName: activeTool.name,
-          pageCount: res.pageCount,
-          previewText: res.previewText,
-          summary: res.summary,
-        },
-        ...prev,
-      ]);
-
-      setAuditLogs((prev) => [
-        {
-          id: `log-${Date.now()}`,
-          timestamp: nowTime,
-          studio: 'PDF',
-          toolNumber: activeTool.number,
-          toolName: activeTool.name,
-          inputName: draft.inputNamesLabel,
-          inputBytes: draft.inputBytesTotal,
-          outputName: res.fileName,
-          outputBytes: res.outputBytes.byteLength,
-          durationMs: draft.elapsedMs,
-          status: 'Completed',
-        },
-        ...prev,
-      ]);
-
-      sendCompletionNotification({
-        studio: 'PDF',
-        toolName: activeTool.name,
-        fileName: res.fileName,
-        isMultiFile: draft.isMultiFile,
-        enabledByUser: completionAlertsEnabled,
-      });
-      if (completionAlertsEnabled || draft.isMultiFile) {
-        pushToast(
-          `FileWorks — Ready: Your processed PDF (${res.fileName}) is ready to download.`,
-          'success'
-        );
-      }
-    } else if (draft.image) {
-      const res = draft.image;
-      setResultByToolId((prev) => ({ ...prev, [tid]: { image: res } }));
-      if (res.fileName.toLowerCase().endsWith('.zip') || res.mimeType.includes('zip')) {
-        try {
-          const loadedZip = await JSZip.loadAsync(res.outputBytes);
-          const entries: { name: string; sizeBytes: number; bytes: Uint8Array }[] = [];
-          for (const [entryName, zipObj] of Object.entries(loadedZip.files)) {
-            if (!zipObj.dir) {
-              const raw = await zipObj.async('uint8array');
-              entries.push({ name: entryName, sizeBytes: raw.byteLength, bytes: raw });
-            }
-          }
-          setZipEntriesByToolId((prev) => ({ ...prev, [tid]: entries }));
-        } catch {
-          setZipEntriesByToolId((prev) => ({ ...prev, [tid]: [] }));
-        }
-      } else {
-        setZipEntriesByToolId((prev) => ({ ...prev, [tid]: [] }));
-      }
-
-      setCompletedOutputs((prev) => [
-        {
-          id: `out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          fileName: res.fileName,
-          mimeType: res.mimeType,
-          outputBytes: res.outputBytes,
-          sizeBytes: res.outputBytes.byteLength,
-          completedAt: nowTime,
-          studio: 'IMAGE',
-          toolNumber: activeTool.number,
-          toolName: activeTool.name,
-          imageDataUrl: res.mimeType.startsWith('image/') ? res.outputDataUrl : undefined,
-          summary: res.summary,
-        },
-        ...prev,
-      ]);
-
-      setAuditLogs((prev) => [
-        {
-          id: `log-${Date.now()}`,
-          timestamp: nowTime,
-          studio: 'IMAGE',
-          toolNumber: activeTool.number,
-          toolName: activeTool.name,
-          inputName: draft.inputNamesLabel,
-          inputBytes: draft.inputBytesTotal,
-          outputName: res.fileName,
-          outputBytes: res.outputBytes.byteLength,
-          durationMs: draft.elapsedMs,
-          status: 'Completed',
-        },
-        ...prev,
-      ]);
-
-      sendCompletionNotification({
-        studio: 'IMAGE',
-        toolName: activeTool.name,
-        fileName: res.fileName,
-        isMultiFile: draft.isMultiFile,
-        enabledByUser: completionAlertsEnabled,
-      });
-      if (completionAlertsEnabled || draft.isMultiFile) {
-        pushToast(
-          `FileWorks — Ready: Your processed image (${res.fileName}) is ready to download.`,
-          'success'
-        );
-      }
-    }
-
-    setApprovedOutputByToolId((prev) => ({ ...prev, [tid]: true }));
-    setRunCompletedFlash(true);
-    triggerNativeHaptic('success');
-    handleSwitchStepTab('output');
-    window.setTimeout(() => setRunCompletedFlash(false), 2200);
-
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-      setTimeout(() => {
-        outputBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }, 120);
     }
   };
 
@@ -3053,8 +3311,14 @@ function FileWorksWorkspace() {
 
   const handleDownloadOutput = () => {
     if (activeSection === 'pdf' && toolPdfResult) {
+      const effectiveName =
+        activeTool.id === 'pdf-53-auto-rename' && outputFilenameEdit.trim()
+          ? (outputFilenameEdit.trim().toLowerCase().endsWith('.pdf')
+              ? outputFilenameEdit.trim()
+              : `${outputFilenameEdit.trim()}.pdf`)
+          : toolPdfResult.fileName;
       triggerDownloadBytes(
-        toolPdfResult.fileName,
+        effectiveName,
         toolPdfResult.mimeType,
         toolPdfResult.outputBytes
       );
@@ -3311,6 +3575,19 @@ function FileWorksWorkspace() {
         delete copy[tid];
         return copy;
       });
+      setIndividualFilesByToolId((prev) => {
+        const copy = { ...prev };
+        delete copy[tid];
+        return copy;
+      });
+      setZipEntriesByToolId((prev) => {
+        const copy = { ...prev };
+        delete copy[tid];
+        return copy;
+      });
+      setApprovedOutputByToolId((prev) => ({ ...prev, [tid]: false }));
+      setOutputFilenameEdit('');
+      setInToolViewTab('settings');
       pushToast(`Loaded "${nextItem.name}" as input in #${activeTool.number} ${activeTool.name}`, 'success');
     } else if (activeSection === 'image' && toolImageResult) {
       const canImg =
@@ -3340,6 +3617,18 @@ function FileWorksWorkspace() {
         delete copy[tid];
         return copy;
       });
+      setIndividualFilesByToolId((prev) => {
+        const copy = { ...prev };
+        delete copy[tid];
+        return copy;
+      });
+      setZipEntriesByToolId((prev) => {
+        const copy = { ...prev };
+        delete copy[tid];
+        return copy;
+      });
+      setApprovedOutputByToolId((prev) => ({ ...prev, [tid]: false }));
+      setInToolViewTab('settings');
       pushToast(`Loaded "${nextItem.name}" as input in #${activeTool.number} ${activeTool.name}`, 'success');
     }
   };
@@ -3540,6 +3829,12 @@ function FileWorksWorkspace() {
       for (const stepInst of steps) {
         const { tool, params } = stepInst;
         if (tool.studio === 'pdf') {
+          const expectsImageInput = tool.id === 'pdf-13-from-image';
+          if (expectsImageInput && !currentMime.startsWith('image/') && !currentImageDataUrl) {
+            throw new Error(
+              `Pipeline step "${tool.name}" requires an image input from the previous step or upload.`
+            );
+          }
           let filesPayload: InputFilePayload[] = [
             { name: currentName, bytes: currentBytes, text: currentPreviewText },
           ];
@@ -3548,17 +3843,17 @@ function FileWorksWorkspace() {
             tool.id === 'pdf-52-compare' ||
             tool.id === 'pdf-54-overlay'
           ) {
-            const second = pipelineFiles[1];
-            if (!second && tool.id !== 'pdf-54-overlay') {
+            const restPdfs = pipelineFiles.slice(1).filter((f) => f.kind === 'pdf');
+            if (restPdfs.length === 0 && tool.id !== 'pdf-54-overlay') {
               throw new Error(
                 `Pipeline step "${tool.name}" requires at least 2 uploaded PDF files in Pipeline Input.`
               );
             }
-            if (second) {
+            for (const extraPdf of restPdfs) {
               filesPayload.push({
-                name: second.name,
-                bytes: second.bytes,
-                text: second.text,
+                name: extraPdf.name,
+                bytes: extraPdf.bytes,
+                text: extraPdf.text,
               });
             }
           }
@@ -3569,10 +3864,17 @@ function FileWorksWorkspace() {
           currentMime = out.mimeType;
           currentPageCount = out.pageCount;
           currentPreviewText = out.previewText || '';
+          const firstImgPreview = out.individualFiles?.find((f) => f.mimeType.startsWith('image/') && f.previewUrl);
+          if (firstImgPreview?.previewUrl) {
+            currentImageDataUrl = firstImgPreview.previewUrl;
+            currentBytes = firstImgPreview.bytes;
+            currentName = firstImgPreview.fileName;
+            currentMime = firstImgPreview.mimeType;
+          }
         } else {
-          if (!currentImageDataUrl) {
+          if (!currentImageDataUrl || (currentMime !== '' && !currentMime.startsWith('image/') && !currentImageDataUrl)) {
             throw new Error(
-              `Pipeline step "${tool.name}" requires an image input. Please upload an image file into Pipeline Input.`
+              `Pipeline step "${tool.name}" requires an image input (previous step returned ${currentMime}).`
             );
           }
           const imgOut = await executeImageStudioTool(
@@ -4173,10 +4475,11 @@ function FileWorksWorkspace() {
         estimatedCacheBytes += f.sizeBytes || 0;
       });
     });
-    Object.values(previewDraftByToolId).forEach((draft) => {
-      tempBlobsCount += 1;
-      estimatedCacheBytes +=
-        draft.pdf?.outputBytes?.byteLength || draft.image?.outputBytes?.byteLength || 0;
+    Object.values(individualFilesByToolId).forEach((list) => {
+      tempBlobsCount += list.length;
+      list.forEach((f) => {
+        estimatedCacheBytes += f.sizeBytes || 0;
+      });
     });
     Object.values(resultByToolId).forEach((res) => {
       if (res.pdf?.outputBytes) estimatedCacheBytes += res.pdf.outputBytes.byteLength;
@@ -4206,7 +4509,7 @@ function FileWorksWorkspace() {
     };
   }, [
     filesByToolId,
-    previewDraftByToolId,
+    individualFilesByToolId,
     resultByToolId,
     pipelineFiles,
     completedOutputs,
@@ -4216,6 +4519,64 @@ function FileWorksWorkspace() {
     customNamedToolPresets,
     savedToolParamPresets,
     customPipelinePresets.length,
+  ]);
+
+  // Debounced reactive preview effect for non-interactive Format 2 image visual tools
+  useEffect(() => {
+    if (
+      activeSection !== 'image' ||
+      inToolViewTab !== 'settings' ||
+      !LIVE_DEBOUNCED_IMAGE_PREVIEW_IDS.has(activeTool.id) ||
+      !toolActiveFile?.canRenderAsImg ||
+      !toolActiveFile.imageDataUrl
+    ) {
+      return;
+    }
+
+    const controller = new AbortController();
+    const tid = activeTool.id;
+    const fileId = toolActiveFile.id;
+    const srcUrl = toolActiveFile.imageDataUrl;
+    const fileName = toolActiveFile.name;
+    const paramsCopy = { ...toolParams };
+
+    const timer = window.setTimeout(async () => {
+      try {
+        let proxyUrl = scaledPreviewCacheRef.current[fileId];
+        if (!proxyUrl) {
+          proxyUrl = await createScaledPreviewDataUrl(srcUrl, 420);
+          scaledPreviewCacheRef.current[fileId] = proxyUrl;
+        }
+        if (controller.signal.aborted) return;
+        const previewRes = await executeImageStudioTool(
+          tid,
+          proxyUrl,
+          fileName,
+          paramsCopy,
+          undefined,
+          []
+        );
+        if (controller.signal.aborted) return;
+        setLiveImagePreviewByToolId((prev) => ({
+          ...prev,
+          [tid]: previewRes,
+        }));
+      } catch {
+        // non-blocking preview fallback
+      }
+    }, 110);
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeSection,
+    inToolViewTab,
+    activeTool.id,
+    toolActiveFile?.id,
+    toolActiveFile?.imageDataUrl,
+    toolParams,
   ]);
 
   const handleCleanTemporaryWorkspaceCache = () => {
@@ -4234,9 +4595,11 @@ function FileWorksWorkspace() {
     setFilesByToolId({});
     setSelectedIdsByToolId({});
     setActiveFileIdByToolId({});
-    setPreviewDraftByToolId({});
     setApprovedOutputByToolId({});
     setResultByToolId({});
+    setIndividualFilesByToolId({});
+    setLiveImagePreviewByToolId({});
+    setPdfStagePageByToolId({});
     setZipEntriesByToolId({});
     setStampImages([]);
     setSelectedStampImageId('');
@@ -4365,7 +4728,7 @@ function FileWorksWorkspace() {
           ref={fileInputRef}
           type="file"
           multiple={isMultiFileTool}
-          accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.html,.md,.txt,.csv,.xml,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.tiff,.tif,.heif,.avif,.jxl,.ico,.enc"
+          accept={getAcceptForTool(activeTool)}
           onChange={handleFileUpload}
           className="hidden"
         />
@@ -5311,17 +5674,16 @@ function FileWorksWorkspace() {
                       : 'md:grid-cols-[minmax(0,1fr)_290px] lg:grid-cols-[minmax(0,1fr)_355px]'
                   } min-w-0`}
                 >
-                {/* Unified 3-Step Flow Stepper (1. Settings -> 2. Preview -> 3. Output) across Mobile, Tablet & Desktop */}
+                {/* Streamlined 2-Tab View Switcher (Workspace & Preview | Output & Downloads) */}
                 <div
                   className="workbench-step-pills order-0 mx-3 mt-2 md:mx-4 md:mt-2 md:col-span-2 shrink-0"
                   data-testid="in-tool-view-tabs"
                 >
-                  <div className="flex items-center p-1 rounded-full glass-well border border-slate-200/70 dark:border-slate-800/80 gap-1 max-w-md md:max-w-lg">
+                  <div className="flex items-center p-1 rounded-full glass-well border border-slate-200/70 dark:border-slate-800/80 gap-1 max-w-md">
                     {(
                       [
-                        { id: 'settings' as const, label: '1. Settings', icon: Sliders },
-                        { id: 'preview' as const, label: '2. Preview', icon: Eye },
-                        { id: 'output' as const, label: '3. Output', icon: Check },
+                        { id: 'settings' as const, label: '1. Workspace & Preview', icon: Sliders },
+                        { id: 'output' as const, label: '2. Output & Downloads', icon: Check },
                       ] as const
                     ).map((vt) => {
                       const TabIcon = vt.icon;
@@ -5338,24 +5700,14 @@ function FileWorksWorkspace() {
                           disabled={isOutputLocked}
                           title={
                             isOutputLocked
-                              ? 'Review Preview and click OK first'
+                              ? 'Run the tool first to generate output'
                               : undefined
                           }
                           data-testid={`step-tab-${vt.id}`}
                           onClick={() => {
                             triggerNativeHaptic('tap');
                             if (vt.id === 'settings') {
-                              if (inToolViewTab === 'preview') {
-                                handleCancelPreview();
-                              } else {
-                                handleSwitchStepTab('settings');
-                              }
-                            } else if (vt.id === 'preview') {
-                              if (activePreviewDraft) {
-                                handleSwitchStepTab('preview');
-                              } else {
-                                void handlePreviewResult();
-                              }
+                              handleSwitchStepTab('settings');
                             } else if (isApprovedOutput) {
                               handleSwitchStepTab('output');
                             }
@@ -5805,16 +6157,18 @@ function FileWorksWorkspace() {
                             <span className="font-mono tabular-nums">
                               {toolSelectedIds.length} of {toolFiles.length} checked
                             </span>
-                            <button
-                              type="button"
-                              onClick={handleBatchExportQueueFiles}
-                              disabled={isProcessing}
-                              data-testid="batch-export-queue-button"
-                              className="px-2.5 py-1 text-[11px] font-semibold btn-accent-emerald text-white rounded-full flex items-center gap-1 whitespace-nowrap disabled:opacity-50 tactile-press"
-                            >
-                              <Archive className="w-3 h-3" />
-                              <span>Batch Export (.ZIP)</span>
-                            </button>
+                            {!COMBINER_TOOL_IDS.has(activeTool.id) && (
+                              <button
+                                type="button"
+                                onClick={handleBatchExportQueueFiles}
+                                disabled={isProcessing}
+                                data-testid="batch-export-queue-button"
+                                className="px-2.5 py-1 text-[11px] font-semibold btn-accent-emerald text-white rounded-full flex items-center gap-1 whitespace-nowrap disabled:opacity-50 tactile-press"
+                              >
+                                <Archive className="w-3 h-3" />
+                                <span>Batch Export (.ZIP)</span>
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -6464,6 +6818,102 @@ function FileWorksWorkspace() {
                       </div>
                     )}
 
+                    {/* #2 Split PDF Pre-Run File Count Summary */}
+                    {activeTool.id === 'pdf-2-split' && (
+                      <div className="px-3 py-2 rounded-xl bg-blue-500/10 border border-blue-500/20 text-[11px] font-mono text-blue-700 dark:text-blue-300">
+                        {estimatePdfSplitSummary(toolActiveFile?.pageCount || 1, toolParams)}
+                      </div>
+                    )}
+
+                    {/* Watermark Quick Presets (#34 PDF & #32 Image) */}
+                    {(activeTool.id === 'pdf-34-add-watermark' || activeTool.id === 'img-32-watermark') && (
+                      <div className="p-2.5 glass-well rounded-2xl space-y-1.5 border border-blue-500/20">
+                        <div className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">
+                          Quick Watermark Presets:
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {['CONFIDENTIAL', 'DRAFT', 'COPY', 'DO NOT DISTRIBUTE', 'FILEWORKS'].map((wmText) => {
+                            const targetKey = activeTool.id === 'pdf-34-add-watermark' ? 'watermarkText' : 'text';
+                            const isActiveWm = String(toolParams[targetKey] || '') === wmText;
+                            return (
+                              <button
+                                key={wmText}
+                                type="button"
+                                onClick={() => updateActiveToolParam(targetKey, wmText)}
+                                className={`px-2 py-0.5 text-[10px] font-mono rounded-full border transition-colors ${
+                                  isActiveWm
+                                    ? 'liquid-glass-pill-blue font-bold border-transparent'
+                                    : 'glass-card text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {wmText}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* QR Generator Type Presets (#37) */}
+                    {activeTool.id === 'img-37-qr-generator' && (
+                      <div className="p-2.5 glass-well rounded-2xl space-y-1.5 border border-indigo-500/20">
+                        <div className="text-[10px] font-mono uppercase tracking-wider text-indigo-600 dark:text-indigo-400 font-semibold">
+                          QR Content Templates:
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {[
+                            { label: 'URL', val: 'https://fileworks.app' },
+                            { label: 'Wi-Fi', val: 'WIFI:T:WPA;S:MyNetwork;P:SecretPass;;' },
+                            { label: 'vCard', val: 'BEGIN:VCARD\nVERSION:3.0\nFN:Alex Rivera\nTEL:+15550199\nEND:VCARD' },
+                            { label: 'UPI', val: 'upi://pay?pa=merchant@bank&pn=FileWorks&cu=INR' },
+                            { label: 'Text', val: 'Verified offline QR payload via FileWorks' },
+                          ].map((q) => (
+                            <button
+                              key={q.label}
+                              type="button"
+                              onClick={() => updateActiveToolParam('qrContent', q.val)}
+                              className="px-2 py-0.5 text-[10px] font-mono rounded-full glass-card hover:border-indigo-500 text-slate-700 dark:text-slate-200"
+                            >
+                              {q.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Handwritten Signature Pad (#36 Digital Sign) */}
+                    {activeTool.id === 'pdf-36-digital-sign' && (
+                      <PdfSignaturePadCard
+                        signatureDataUrl={typeof toolParams.signatureDataUrl === 'string' ? toolParams.signatureDataUrl : ''}
+                        onChange={(dataUrl) => updateActiveToolParam('signatureDataUrl', dataUrl)}
+                      />
+                    )}
+
+                    {/* Live Calculated Invoice Totals Card (#66) */}
+                    {activeTool.id === 'pdf-66-invoice-generator' && (() => {
+                      const lines = String(toolParams.lineItemsText || '').split(/\r?\n/).filter((l) => l.trim());
+                      let sub = 0;
+                      for (const line of lines) {
+                        const parts = line.split('|').map((s) => s.trim());
+                        const qty = Number(parts[1] || 1) || 1;
+                        const rate = Number(parts[2] || 0) || 0;
+                        sub += qty * rate;
+                      }
+                      const taxPct = Math.max(0, Number(toolParams.taxPercent) || 0);
+                      const taxAmt = (sub * taxPct) / 100;
+                      const sym = String(toolParams.currencySymbol || '$');
+                      return (
+                        <div className="p-2.5 glass-well rounded-2xl border border-blue-500/20 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {lines.length} items · Sub {sym}{sub.toFixed(2)} + Tax {sym}{taxAmt.toFixed(2)}
+                          </span>
+                          <span className="font-bold text-blue-600 dark:text-blue-400">
+                            Total: {sym}{(sub + taxAmt).toFixed(2)}
+                          </span>
+                        </div>
+                      );
+                    })()}
+
                     <motion.div
                       key={activeTool.id}
                       initial={{ opacity: 0, y: 6 }}
@@ -6540,12 +6990,53 @@ function FileWorksWorkspace() {
                                 min={param.min}
                                 max={param.max}
                                 step={param.step ?? 1}
-                                value={Number(val)}
-                                onChange={(e) =>
-                                  updateActiveToolParam(param.key, Number(e.target.value))
-                                }
+                                value={val === '' || val === null || val === undefined ? '' : val}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  if (raw === '') {
+                                    updateActiveToolParam(param.key, '');
+                                  } else {
+                                    const num = Number(raw);
+                                    if (Number.isFinite(num)) updateActiveToolParam(param.key, num);
+                                  }
+                                }}
+                                onBlur={() => {
+                                  if (val === '' || val === null || val === undefined || Number.isNaN(Number(val))) {
+                                    updateActiveToolParam(param.key, param.defaultValue ?? 0);
+                                  }
+                                }}
                                 className="w-full glass-well rounded-xl px-3 py-2 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
                               />
+                            )}
+
+                            {param.type === 'password' && (
+                              <div className="relative">
+                                <input
+                                  id={inputId}
+                                  type={revealedPasswordKeys[inputId] ? 'text' : 'password'}
+                                  value={String(val)}
+                                  placeholder={param.placeholder}
+                                  onChange={(e) => updateActiveToolParam(param.key, e.target.value)}
+                                  className="w-full glass-well rounded-xl pl-3 pr-9 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRevealedPasswordKeys((prev) => ({
+                                      ...prev,
+                                      [inputId]: !prev[inputId],
+                                    }))
+                                  }
+                                  aria-label={revealedPasswordKeys[inputId] ? 'Hide password' : 'Show password'}
+                                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5"
+                                >
+                                  {revealedPasswordKeys[inputId] ? (
+                                    <EyeOff className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Eye className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </div>
                             )}
 
                             {param.type === 'text' && (
@@ -6659,46 +7150,23 @@ function FileWorksWorkspace() {
                       </span>
                     </div>
 
-                    {inToolViewTab === 'preview' && activePreviewDraft && !isProcessing ? (
-                      <div className="space-y-2">
-                        <MorphActionButton
-                          onClick={handleApprovePreviewOutput}
-                          disabled={isProcessing}
-                          isProcessing={false}
-                          progress={100}
-                          isDone={false}
-                          label="OK — Create Output"
-                          accent="emerald"
-                          icon={Check}
-                          testId="inspector-approve-button"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleCancelPreview}
-                          data-testid="inspector-cancel-back-button"
-                          className="w-full py-2 px-3 rounded-xl glass-well hover:border-rose-400/70 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 transition-colors tactile-press"
-                        >
-                          <ChevronLeft className="w-3.5 h-3.5" />
-                          <span>Cancel / Back to Settings</span>
-                        </button>
-                      </div>
-                    ) : (
-                      <MorphActionButton
-                        onClick={() => void handlePreviewResult()}
-                        disabled={isProcessing}
-                        isProcessing={isProcessing}
-                        progress={workerProgress}
-                        isDone={runCompletedFlash}
-                        label={
-                          inToolViewTab === 'output'
-                            ? `Re-Preview ${activeTool.name}`
-                            : `Preview ${activeTool.name}`
-                        }
-                        accent={activeSection === 'image' ? 'indigo' : 'blue'}
-                        icon={activeTool.executionMode.includes('Gemini AI') ? Sparkles : Eye}
-                        testId="inspector-run-button"
-                      />
-                    )}
+                    <MorphActionButton
+                      onClick={() => void handleRunActiveTool()}
+                      disabled={isProcessing}
+                      isProcessing={isProcessing}
+                      progress={workerProgress}
+                      isDone={runCompletedFlash}
+                      label={
+                        inToolViewTab === 'output'
+                          ? `Re-Run ${activeTool.name}`
+                          : MULTI_OUTPUT_TOOL_IDS.has(activeTool.id)
+                          ? `Run & Extract Files`
+                          : `Run ${activeTool.name}`
+                      }
+                      accent={activeSection === 'image' ? 'indigo' : 'blue'}
+                      icon={activeTool.executionMode.includes('Gemini AI') ? Sparkles : Zap}
+                      testId="inspector-run-button"
+                    />
                   </div>
                 </aside>
 
@@ -6706,18 +7174,24 @@ function FileWorksWorkspace() {
                 <div
                   onScroll={handlePaneScroll}
                   className={`${
-                    inToolViewTab === 'settings' && !LIVE_VISUAL_TOOL_IDS.has(activeTool.id)
+                    inToolViewTab === 'settings' && !LIVE_VISUAL_TOOL_IDS.has(activeTool.id) && !toolActiveFile
                       ? 'hidden md:block'
                       : ''
                   } workbench-split-pane workbench-split-preview order-2 md:order-none md:col-start-1 md:row-start-3 md:h-full md:independent-scroll px-3 sm:px-4 pb-6 md:pb-3 pt-1 sm:pt-2 space-y-3 min-w-0`}
                 >
+                  {!(
+                    inToolViewTab === 'output' &&
+                    isApprovedOutput &&
+                    ((activeSection === 'pdf' && toolPdfResult && toolPdfResult.mimeType !== 'application/pdf') ||
+                      (activeSection === 'image' && toolImageResult && !toolImageResult.mimeType.startsWith('image/')))
+                  ) && (
                   <motion.div
                     key={`stage-${inToolViewTab}`}
                     initial={{ opacity: 0, x: tabSlideDir * 14 }}
                     animate={{ opacity: 1, x: 0 }}
                     transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                     className={`min-h-[250px] sm:min-h-[280px] bg-checkerboard glass-card glass-specular rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between relative overflow-hidden transition-shadow ${
-                      inToolViewTab === 'preview' || inToolViewTab === 'output'
+                      inToolViewTab === 'output'
                         ? activeSection === 'pdf'
                           ? 'md:ring-1 md:ring-blue-500/30'
                           : 'md:ring-1 md:ring-indigo-500/30'
@@ -6874,12 +7348,39 @@ function FileWorksWorkspace() {
                                   pageSelectTools.has(activeTool.id) ? handleToggleThumbPage : undefined
                                 }
                                 interactiveMode={
-                                  activeTool.id === 'pdf-40-gui-editor' && !isApprovedOutput
-                                    ? 'gui-place'
-                                    : activeTool.id === 'pdf-44-draw' && !isApprovedOutput
-                                    ? 'draw'
+                                  inToolViewTab === 'settings'
+                                    ? activeTool.id === 'pdf-40-gui-editor'
+                                      ? 'gui-place'
+                                      : activeTool.id === 'pdf-44-draw'
+                                      ? 'draw'
+                                      : activeTool.id === 'pdf-7-crop'
+                                      ? 'crop'
+                                      : 'none'
                                     : 'none'
                                 }
+                                controlledPageNum={pdfStagePageByToolId[activeTool.id]}
+                                onPageNumChange={(nextPage) => {
+                                  setPdfStagePageByToolId((prev) => ({
+                                    ...prev,
+                                    [activeTool.id]: nextPage,
+                                  }));
+                                  if (
+                                    activeTool.id === 'pdf-40-gui-editor' ||
+                                    activeTool.id === 'pdf-42-add-image' ||
+                                    activeTool.id === 'pdf-44-draw' ||
+                                    activeTool.id === 'pdf-45-annotations'
+                                  ) {
+                                    updateActiveToolParam('targetPage', nextPage);
+                                  }
+                                }}
+                                onChangeCropMargins={(margins) => {
+                                  updateActiveToolParamsBatch({
+                                    marginTop: margins.top,
+                                    marginRight: margins.right,
+                                    marginBottom: margins.bottom,
+                                    marginLeft: margins.left,
+                                  });
+                                }}
                                 drawColor={String(toolParams.strokeColor || '#FACC15')}
                                 drawWidth={Number(toolParams.strokeWidth ?? 12)}
                                 drawShapeMode={String(toolParams.toolMode || 'highlighter')}
@@ -6897,7 +7398,11 @@ function FileWorksWorkspace() {
                                   updateActiveToolParam('drawStrokes', prev.slice(0, -1));
                                 }}
                                 onClearDrawStrokes={() => updateActiveToolParam('drawStrokes', [])}
-                                onGuiPlaceCoords={(pageNumber, xPt, yPt) => {
+                                onGuiPlaceCoords={(xPt, yPt, pageNumber) => {
+                                  setPdfStagePageByToolId((prev) => ({
+                                    ...prev,
+                                    [activeTool.id]: pageNumber,
+                                  }));
                                   updateActiveToolParamsBatch({
                                     targetPage: pageNumber,
                                     xCoord: xPt,
@@ -6959,7 +7464,7 @@ function FileWorksWorkspace() {
                                   </h3>
                                   <p className="text-xs text-slate-600 dark:text-slate-400">
                                     {isDirectPdfTool
-                                      ? `Configure parameters in the inspector and click "Preview ${activeTool.name}", or optionally load a source file above.`
+                                      ? `Configure parameters in the inspector and click "Run ${activeTool.name}", or optionally load a source file above.`
                                       : `Upload ${
                                           isMultiFileTool
                                             ? 'multiple PDF or document files'
@@ -7146,8 +7651,7 @@ function FileWorksWorkspace() {
                         {INTERACTIVE_IMAGE_STAGE_TOOL_IDS.has(activeTool.id) &&
                         toolActiveFile?.canRenderAsImg &&
                         toolActiveFile.imageDataUrl &&
-                        !isApprovedOutput &&
-                        (!stageImageResult || inToolViewTab === 'settings') ? (
+                        inToolViewTab === 'settings' ? (
                           <div className="w-full max-w-3xl mx-auto">
                             <LiveImageInteractiveStage
                               toolId={activeTool.id}
@@ -7309,21 +7813,15 @@ function FileWorksWorkspace() {
                                   transform: `scale(${imageStageZoom === 200 ? 1.5 : 1}) rotate(${
                                     stageRotateDeg +
                                     (activeTool.id === 'img-5-rotate-flip'
-                                      ? toolParams.operation === '90'
-                                        ? 90
-                                        : toolParams.operation === '180'
-                                        ? 180
-                                        : toolParams.operation === '270'
-                                        ? 270
-                                        : toolParams.operation === 'custom-angle'
+                                      ? String(toolParams.rotation || '90') === 'custom'
                                         ? Number(toolParams.customAngle) || 0
-                                        : 0
+                                        : Number(toolParams.rotation) || 0
                                       : 0)
                                   }deg) scaleX(${
                                     (stageFlipH ? -1 : 1) *
-                                    (activeTool.id === 'img-5-rotate-flip' && toolParams.operation === 'flip-h' ? -1 : 1)
+                                    (activeTool.id === 'img-5-rotate-flip' && Boolean(toolParams.flipH) ? -1 : 1)
                                   }) scaleY(${
-                                    activeTool.id === 'img-5-rotate-flip' && toolParams.operation === 'flip-v' ? -1 : 1
+                                    activeTool.id === 'img-5-rotate-flip' && Boolean(toolParams.flipV) ? -1 : 1
                                   })`,
                                   filter:
                                     activeTool.id === 'img-48-color-correction'
@@ -7339,12 +7837,44 @@ function FileWorksWorkspace() {
                                       : undefined,
                                   borderRadius:
                                     activeTool.id === 'img-6-round-corners'
-                                      ? `${Math.min(48, Math.round((Number(toolParams.cornerRadius) || 24) * 0.6))}px`
+                                      ? `${Math.min(64, Math.max(0, Number(toolParams.radius ?? 48) * 0.45))}px`
+                                      : undefined,
+                                  border:
+                                    activeTool.id === 'img-6-round-corners' && Number(toolParams.borderWidth || 0) > 0
+                                      ? `${Math.min(16, Math.round(Number(toolParams.borderWidth) * 0.5))}px solid ${String(toolParams.borderColor || '#FFFFFF')}`
                                       : undefined,
                                   transformOrigin: 'center',
                                 }}
                                 className="max-h-[340px] w-auto object-contain block transition-all duration-150 ease-out"
                               />
+                              {activeTool.id === 'img-50-passport-photo' && (
+                                <svg
+                                  viewBox="0 0 100 100"
+                                  preserveAspectRatio="none"
+                                  aria-hidden="true"
+                                  className="absolute inset-0 w-full h-full pointer-events-none"
+                                >
+                                  <ellipse
+                                    cx="50"
+                                    cy={42 + (Number(toolParams.headOffset) || 0) * 0.5}
+                                    rx="22"
+                                    ry="29"
+                                    fill="none"
+                                    stroke="rgba(56,189,248,0.85)"
+                                    strokeWidth="1.2"
+                                    strokeDasharray="3 2"
+                                  />
+                                  <line
+                                    x1="12"
+                                    y1={40 + (Number(toolParams.headOffset) || 0) * 0.5}
+                                    x2="88"
+                                    y2={40 + (Number(toolParams.headOffset) || 0) * 0.5}
+                                    stroke="rgba(52,211,153,0.7)"
+                                    strokeWidth="0.9"
+                                    strokeDasharray="2 2"
+                                  />
+                                </svg>
+                              )}
                             </div>
                           ) : (
                             <div className="p-6 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-center space-y-2 max-w-md w-full">
@@ -7487,53 +8017,8 @@ function FileWorksWorkspace() {
                       </div>
                     )}
 
-                    {/* Step 2 Mandatory Preview Decision Bar (Cancel / Back vs OK — Create Output) */}
-                    {inToolViewTab === 'preview' && activePreviewDraft && !isProcessing && (
-                      <motion.div
-                        initial={{ opacity: 0, y: 10 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                        data-testid="preview-decision-bar"
-                        className="mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                            Preview Ready ·{' '}
-                            {activePreviewDraft.pdf?.fileName || activePreviewDraft.image?.fileName}
-                          </div>
-                          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                            Est.{' '}
-                            {(
-                              ((activePreviewDraft.pdf?.outputBytes.byteLength ??
-                                activePreviewDraft.image?.outputBytes.byteLength) ||
-                                0) / 1024
-                            ).toFixed(1)}{' '}
-                            KB · Review before finalizing output
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={handleCancelPreview}
-                            data-testid="preview-cancel-back-button"
-                            className="px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 glass-well hover:border-rose-400/70 rounded-full flex items-center gap-1.5 transition-colors tactile-press"
-                          >
-                            <ChevronLeft className="w-3.5 h-3.5" />
-                            <span>Cancel / Back</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleApprovePreviewOutput}
-                            data-testid="preview-approve-output-button"
-                            className="px-4 py-2 text-xs font-semibold text-white btn-accent-emerald rounded-full flex items-center gap-1.5 shadow-sm tactile-press"
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>OK — Create Output</span>
-                          </button>
-                        </div>
-                      </motion.div>
-                    )}
                   </motion.div>
+                  )}
 
                   {/* Output Result Banner with Byte Delta Badge + Batch ZIP Inspector + Quick Share + Open PDF */}
                   {inToolViewTab === 'output' &&
@@ -7548,16 +8033,162 @@ function FileWorksWorkspace() {
                       data-testid="output-result-banner"
                       className="p-4 sm:p-5 glass-card glass-specular bento-card-wash bento-wash-emerald border-emerald-500/35 rounded-2xl space-y-3.5"
                     >
+                      {isGuest && (
+                        <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="text-amber-800 dark:text-amber-200 font-medium flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5 shrink-0" />
+                            <span>Guest Preview Mode — Sign in to Download, Save, Copy, or Share your generated output (your files will stay loaded).</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAuthGatePromptMessage('Sign in to download, save, copy, or share your generated output.');
+                              setIsGuestAuthModalOpen(true);
+                            }}
+                            className="px-3 py-1 rounded-full btn-accent-blue text-white text-[11px] font-semibold shrink-0 tactile-press"
+                          >
+                            Sign In to Download
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Multi-Output Individual File Cards + Download All (.ZIP) */}
+                      {toolIndividualFiles.length > 0 && (
+                        <div className="p-3 rounded-2xl glass-well border border-emerald-500/30 space-y-2.5" data-testid="individual-output-files-panel">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                              <Layers className="w-3.5 h-3.5" />
+                              <span>
+                                {toolIndividualFiles.length} Separate File{toolIndividualFiles.length === 1 ? '' : 's'} Ready
+                              </span>
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {toolIndividualFiles.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={handleDownloadOutput}
+                                  data-testid="download-all-zip-button"
+                                  className="px-3 py-1 text-[11px] font-semibold btn-accent-emerald text-white rounded-full flex items-center gap-1.5 tactile-press"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>Download All (.ZIP)</span>
+                                </button>
+                              )}
+                              {toolIndividualFiles.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={handleShareOutput}
+                                  className="px-2.5 py-1 text-[11px] font-semibold glass-card hover:border-emerald-500 rounded-full flex items-center gap-1 tactile-press"
+                                >
+                                  <Share2 className="w-3 h-3 text-emerald-500" />
+                                  <span>Share ZIP</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
+                            {toolIndividualFiles.map((itemFile, fIdx) => {
+                              const isImg = itemFile.mimeType.startsWith('image/');
+                              const isPdf = itemFile.mimeType === 'application/pdf';
+                              return (
+                                <div
+                                  key={`${itemFile.fileName}-${fIdx}`}
+                                  className="p-2 rounded-xl glass-card flex items-center justify-between gap-2 border border-slate-200/70 dark:border-slate-700/70"
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    {isImg && itemFile.previewUrl ? (
+                                      <img
+                                        src={itemFile.previewUrl}
+                                        alt={itemFile.fileName}
+                                        onContextMenu={(e) => {
+                                          if (isGuest) e.preventDefault();
+                                        }}
+                                        className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                      />
+                                    ) : (
+                                      <span className="w-9 h-9 rounded-lg bg-blue-500/12 border border-blue-500/20 text-[10px] font-mono font-bold text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
+                                        {isPdf ? 'PDF' : 'FILE'}
+                                      </span>
+                                    )}
+                                    <div className="min-w-0">
+                                      <div className="text-[11px] font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                        {itemFile.fileName}
+                                      </div>
+                                      <div className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                        {(itemFile.sizeBytes / 1024).toFixed(1)} KB
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {(isPdf || isImg) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (isPdf) {
+                                            void openFullScreenPdfModal(itemFile.fileName, itemFile.bytes);
+                                          } else {
+                                            const blob = new Blob([itemFile.bytes as unknown as BlobPart], {
+                                              type: itemFile.mimeType,
+                                            });
+                                            const u = itemFile.previewUrl || URL.createObjectURL(blob);
+                                            setAssetPreviewModal({
+                                              title: itemFile.fileName,
+                                              subtitle: `${activeTool.name} · Individual File #${fIdx + 1}`,
+                                              mimeType: itemFile.mimeType,
+                                              fileName: itemFile.fileName,
+                                              bytes: itemFile.bytes,
+                                              imageDataUrl: u,
+                                            });
+                                          }
+                                        }}
+                                        className="px-2 py-1 text-[10px] font-semibold glass-well hover:border-blue-500 rounded-lg"
+                                      >
+                                        Preview
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        triggerDownloadBytes(
+                                          itemFile.fileName,
+                                          itemFile.mimeType,
+                                          itemFile.bytes
+                                        )
+                                      }
+                                      data-testid={`individual-download-${fIdx}`}
+                                      className="px-2.5 py-1 text-[10px] font-semibold btn-accent-emerald text-white rounded-lg flex items-center gap-1"
+                                    >
+                                      <Download className="w-2.5 h-2.5" />
+                                      <span>Download</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="flex items-start gap-3 min-w-0">
                           <AnimatedSelfDrawCheckmark size={28} className="mt-0.5" />
                           <div className="min-w-0">
                             <div className="text-xs font-bold text-slate-900 dark:text-emerald-100 break-all flex flex-wrap items-center gap-2">
-                              <span>
-                                {activeSection === 'pdf'
-                                  ? toolPdfResult?.fileName
-                                  : toolImageResult?.fileName}
-                              </span>
+                              {activeTool.id === 'pdf-53-auto-rename' && activeSection === 'pdf' && toolPdfResult ? (
+                                <input
+                                  type="text"
+                                  aria-label="Edit auto-renamed PDF filename"
+                                  value={outputFilenameEdit}
+                                  onChange={(e) => setOutputFilenameEdit(e.target.value)}
+                                  className="glass-well rounded-lg px-2 py-0.5 text-xs font-mono text-slate-900 dark:text-white border border-emerald-500/30 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                                />
+                              ) : (
+                                <span>
+                                  {activeSection === 'pdf'
+                                    ? toolPdfResult?.fileName
+                                    : toolImageResult?.fileName}
+                                </span>
+                              )}
                               <span className="font-mono tabular-nums font-normal text-emerald-700 dark:text-emerald-300">
                                 (
                                 {(
@@ -7597,6 +8228,47 @@ function FileWorksWorkspace() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchStepTab('settings')}
+                            data-testid="output-back-to-settings-button"
+                            className="px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 glass-well hover:border-blue-500 rounded-full flex items-center gap-1.5 whitespace-nowrap shrink-0 tactile-press"
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" />
+                            <span>Edit Settings</span>
+                          </button>
+                          {activeTool.id === 'img-37-qr-generator' && activeSection === 'image' && toolImageResult && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!requireAuthForAction('download SVG QR vector')) return;
+                                try {
+                                  const svgStr = await QRCode.toString(
+                                    String(toolParams.qrContent || 'https://fileworks.app'),
+                                    {
+                                      type: 'svg',
+                                      margin: 2,
+                                      color: {
+                                        dark: String(toolParams.fgColor || '#0F172A'),
+                                        light: String(toolParams.bgColor || '#FFFFFF'),
+                                      },
+                                    }
+                                  );
+                                  triggerDownloadBytes(
+                                    toolImageResult.fileName.replace(/\.png$/i, '.svg'),
+                                    'image/svg+xml',
+                                    new TextEncoder().encode(svgStr)
+                                  );
+                                } catch {
+                                  pushToast('Failed to export SVG QR code', 'warning');
+                                }
+                              }}
+                              className="px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 glass-well hover:border-indigo-500 rounded-full flex items-center gap-1.5 whitespace-nowrap shrink-0 tactile-press"
+                            >
+                              <Download className="w-3.5 h-3.5 text-indigo-500" />
+                              <span>Download .SVG</span>
+                            </button>
+                          )}
                           {((activeSection === 'pdf' &&
                             toolPdfResult?.mimeType === 'application/pdf') ||
                             (activeSection === 'image' &&
@@ -8480,10 +9152,52 @@ function FileWorksWorkspace() {
                             min={param.min}
                             max={param.max}
                             step={param.step ?? 1}
-                            value={Number(val)}
-                            onChange={(e) => updateActiveToolParam(param.key, Number(e.target.value))}
+                            value={val === '' || val === null || val === undefined ? '' : val}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              if (raw === '') {
+                                updateActiveToolParam(param.key, '');
+                              } else {
+                                const num = Number(raw);
+                                if (Number.isFinite(num)) updateActiveToolParam(param.key, num);
+                              }
+                            }}
+                            onBlur={() => {
+                              if (val === '' || val === null || val === undefined || Number.isNaN(Number(val))) {
+                                updateActiveToolParam(param.key, param.defaultValue ?? 0);
+                              }
+                            }}
                             className="w-full glass-well rounded-xl px-3 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
                           />
+                        )}
+                        {param.type === 'password' && (
+                          <div className="relative">
+                            <input
+                              id={sheetId}
+                              type={revealedPasswordKeys[sheetId] ? 'text' : 'password'}
+                              value={String(val)}
+                              placeholder={param.placeholder}
+                              onChange={(e) => updateActiveToolParam(param.key, e.target.value)}
+                              className="w-full glass-well rounded-xl pl-3 pr-9 py-2 text-xs font-mono text-slate-900 dark:text-slate-100"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevealedPasswordKeys((prev) => ({
+                                  ...prev,
+                                  [sheetId]: !prev[sheetId],
+                                }))
+                              }
+                              aria-label={revealedPasswordKeys[sheetId] ? 'Hide password' : 'Show password'}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5"
+                            >
+                              {revealedPasswordKeys[sheetId] ? (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              ) : (
+                                <Eye className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
                         )}
                         {param.type === 'text' && (
                           <input
@@ -8535,29 +9249,21 @@ function FileWorksWorkspace() {
                 <MorphActionButton
                   onClick={() => {
                     setIsMobileInspectorSheetOpen(false);
-                    if (inToolViewTab === 'preview' && activePreviewDraft) {
-                      handleApprovePreviewOutput();
-                    } else {
-                      void handlePreviewResult();
-                    }
+                    void handleRunActiveTool();
                   }}
                   disabled={isProcessing}
                   isProcessing={isProcessing}
                   progress={workerProgress}
                   isDone={runCompletedFlash}
                   label={
-                    inToolViewTab === 'preview' && activePreviewDraft
-                      ? 'OK — Create Output'
-                      : `Preview ${activeTool.name}`
+                    inToolViewTab === 'output'
+                      ? `Re-Run ${activeTool.name}`
+                      : MULTI_OUTPUT_TOOL_IDS.has(activeTool.id)
+                      ? 'Run & Extract Files'
+                      : `Run ${activeTool.name}`
                   }
                   accent={activeSection === 'image' ? 'indigo' : 'blue'}
-                  icon={
-                    inToolViewTab === 'preview' && activePreviewDraft
-                      ? Check
-                      : activeTool.executionMode.includes('Gemini AI')
-                      ? Sparkles
-                      : Eye
-                  }
+                  icon={activeTool.executionMode.includes('Gemini AI') ? Sparkles : Zap}
                 />
               </div>
             </motion.div>

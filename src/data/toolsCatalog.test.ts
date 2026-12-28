@@ -189,3 +189,33 @@ test('searchStudioTools supports intent synonyms and typo-tolerant fuzzy matchin
   const typoResults = searchStudioTools('compres', 'pdf');
   assert.ok(typoResults.some((t) => t.id === 'pdf-46-compress'), 'Expected typo "compres" to match Compress PDF');
 });
+
+test('Upgraded tool parameter definitions (170 tools total) include required controls & password fields', () => {
+  assert.equal(PDF_TOOLS.length + IMAGE_TOOLS.length + EXTRA_TOOLS.length, 170);
+
+  const splitTool = PDF_TOOLS.find((t) => t.id === 'pdf-2-split');
+  assert.ok(splitTool?.params.some((p) => p.key === 'separateRanges'));
+
+  for (const encId of ['pdf-31-encrypt', 'pdf-32-decrypt', 'pdf-33-permissions']) {
+    const t = PDF_TOOLS.find((x) => x.id === encId);
+    assert.ok(t?.params.some((p) => p.type === 'password'), `${encId} should expose password-type inputs`);
+  }
+
+  const signTool = PDF_TOOLS.find((t) => t.id === 'pdf-36-digital-sign');
+  assert.ok(signTool?.params.some((p) => p.key === 'targetPages'));
+  assert.ok(signTool?.params.some((p) => p.key === 'customPageRange'));
+
+  for (const pageToolId of ['pdf-40-gui-editor', 'pdf-42-add-image', 'pdf-44-draw', 'pdf-45-annotations']) {
+    const t = PDF_TOOLS.find((x) => x.id === pageToolId);
+    assert.ok(t?.params.some((p) => p.key === 'targetPage'));
+    assert.ok(t?.params.some((p) => p.key === 'applyAllPages'));
+  }
+
+  const gradTool = IMAGE_TOOLS.find((t) => t.id === 'img-41-gradient-maker');
+  assert.ok(gradTool?.params.some((p) => p.key === 'resolutionPreset'));
+  assert.ok(gradTool?.params.some((p) => p.key === 'gradientType'));
+
+  const passportTool = IMAGE_TOOLS.find((t) => t.id === 'img-50-passport-photo');
+  assert.ok(passportTool?.params.some((p) => p.key === 'headOffset'));
+});
+

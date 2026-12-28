@@ -378,7 +378,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
         style={{ touchAction: 'pan-y' }}
-        className="flex-1 min-h-0 flex flex-col items-center justify-center px-5 sm:px-8 py-2 max-w-xl w-full mx-auto overflow-hidden"
+        className="flex-1 min-h-0 flex flex-col items-center justify-center px-5 sm:px-8 py-2 max-w-xl w-full mx-auto overflow-y-auto overscroll-contain [@media(max-height:520px)]:justify-start [@media(max-height:520px)]:py-1"
       >
         <AnimatePresence mode="wait" custom={direction}>
           <motion.div
@@ -388,12 +388,14 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
             initial="enter"
             animate="center"
             exit="exit"
-            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            transition={{ duration: 0.21, ease: [0.22, 1, 0.36, 1] }}
             data-testid={`onboarding-slide-${stepIndex + 1}`}
-            className="w-full flex flex-col items-center text-center gap-3 sm:gap-5"
+            className="w-full flex flex-col items-center text-center gap-3 sm:gap-5 [@media(max-height:520px)]:gap-2 my-auto"
           >
             {/* Chapter Visual */}
-            <ChapterHeroVisual id={currentChapter.id} />
+            <div className="[@media(max-height:520px)]:scale-75 [@media(max-height:520px)]:-my-4 origin-center">
+              <ChapterHeroVisual id={currentChapter.id} />
+            </div>
 
             {/* Floating Pill Badge Underneath Visual */}
             <span
@@ -404,7 +406,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
 
             {/* Concise Headline & 2-Line Subtitle */}
             <div className="space-y-2 max-w-md mx-auto">
-              <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight leading-[1.12] font-display text-slate-900 dark:text-white">
+              <h1 className="text-2xl sm:text-4xl [@media(max-height:520px)]:text-xl font-extrabold tracking-tight leading-[1.12] font-display text-slate-900 dark:text-white">
                 <span className="block">{currentChapter.headlineLine1}</span>
                 <span className={`block ${currentChapter.accentGradientClass}`}>
                   {currentChapter.headlineLine2}

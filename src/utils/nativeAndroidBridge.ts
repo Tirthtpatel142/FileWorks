@@ -5,6 +5,9 @@ export interface NativeAndroidBridge {
   triggerHaptic?: (kind: string) => void;
   setStatusBarTheme?: (isDark: boolean) => void;
   saveToDownloads?: (base64Data: string, fileName: string, mimeType: string) => string;
+  beginSaveDownload?: (transferId: string) => string;
+  appendSaveChunk?: (transferId: string, base64Chunk: string) => string;
+  finishSaveDownload?: (transferId: string, fileName: string, mimeType: string) => string;
   shareFile?: (base64Data: string, fileName: string, mimeType: string) => string;
   exitApp?: () => void;
 }
@@ -26,7 +29,7 @@ export function isNativeAndroidBridgeAvailable(): boolean {
 }
 
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
-  const chunkSize = 0x8000;
+  const chunkSize = 0x6000;
   const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const slice = bytes.subarray(i, i + chunkSize);
@@ -68,12 +71,59 @@ export function syncNativeSystemBars(isDark: boolean): void {
   }
 }
 
+const CHUNKED_DOWNLOAD_THRESHOLD_BYTES = 3 * 1024 * 1024;
+const RAW_CHUNK_SIZE_BYTES = 768 * 1024; // Divisible by 3 for clean unpadded intermediate Base64 chunks
+
 export async function saveBytesNativelyOrDownload(
   fileName: string,
   mimeType: string,
   bytes: Uint8Array
 ): Promise<{ ok: boolean; savedLocation?: string; mode: 'android-downloads' | 'web-download' }> {
   const bridge = getBridge();
+  if (
+    bridge &&
+    bytes.byteLength > CHUNKED_DOWNLOAD_THRESHOLD_BYTES &&
+    bridge.beginSaveDownload &&
+    bridge.appendSaveChunk &&
+    bridge.finishSaveDownload
+  ) {
+    try {
+      const transferId = `fw_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const initRes = JSON.parse(bridge.beginSaveDownload(transferId) || '{}') as { ok?: boolean };
+      if (initRes.ok) {
+        let allOk = true;
+        for (let offset = 0; offset < bytes.length; offset += RAW_CHUNK_SIZE_BYTES) {
+          const chunkSlice = bytes.subarray(
+            offset,
+            Math.min(bytes.length, offset + RAW_CHUNK_SIZE_BYTES)
+          );
+          const chunkRes = JSON.parse(
+            bridge.appendSaveChunk(transferId, uint8ArrayToBase64(chunkSlice)) || '{}'
+          ) as { ok?: boolean };
+          if (!chunkRes.ok) {
+            allOk = false;
+            break;
+          }
+        }
+        if (allOk) {
+          const finalParsed = JSON.parse(
+            bridge.finishSaveDownload(transferId, fileName, mimeType) || '{}'
+          ) as { ok?: boolean; location?: string };
+          if (finalParsed.ok) {
+            triggerNativeHaptic('success');
+            return {
+              ok: true,
+              savedLocation: finalParsed.location || `Downloads/FileWorks/${fileName}`,
+              mode: 'android-downloads',
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall back to direct saveToDownloads or browser download below
+    }
+  }
+
   if (bridge?.saveToDownloads) {
     try {
       const b64 = uint8ArrayToBase64(bytes);

@@ -18,7 +18,7 @@ export interface ToolParamOption {
 export interface ToolParamDefinition {
   key: string;
   label: string;
-  type: 'select' | 'number' | 'text' | 'textarea' | 'range' | 'boolean' | 'color';
+  type: 'select' | 'number' | 'text' | 'textarea' | 'password' | 'range' | 'boolean' | 'color';
   defaultValue: any;
   min?: number;
   max?: number;
@@ -117,6 +117,7 @@ export const PDF_TOOLS: StudioTool[] = [
       },
       { key: 'chunkSize', label: 'Pages per file (Chunk mode)', type: 'number', defaultValue: 2, min: 1, max: 50 },
       { key: 'pageRange', label: 'Page Range (e.g. 1-2, 3)', type: 'text', defaultValue: '1-2' },
+      { key: 'separateRanges', label: 'Save each range as a separate PDF', type: 'boolean', defaultValue: true },
     ],
   },
   {
@@ -268,7 +269,7 @@ export const PDF_TOOLS: StudioTool[] = [
     engineLabel: 'pdf-lib Catalog & Portfolio Tree',
     outputExt: 'pdf',
     params: [
-      { key: 'folderStructure', label: 'Nested Folder / Section Hierarchy', type: 'text', defaultValue: '01_Executive_Summary > Page 1 | 02_Financial_Appendix > Page 2' },
+      { key: 'folderStructure', label: 'Nested Folder / Section Hierarchy', type: 'textarea', defaultValue: '01_Executive_Summary > Page 1 | 02_Financial_Appendix > Page 2' },
     ],
   },
   {
@@ -533,7 +534,7 @@ export const PDF_TOOLS: StudioTool[] = [
     engineLabel: 'HTML DOM Parser + pdf-lib',
     outputExt: 'pdf',
     params: [
-      { key: 'htmlSource', label: 'HTML Code Input', type: 'text', defaultValue: '<h1>FileWorks Report</h1><p>Generated directly from semantic HTML markup into a high-precision vector PDF document.</p>' },
+      { key: 'htmlSource', label: 'HTML Code Input', type: 'textarea', defaultValue: '<h1>FileWorks Report</h1><p>Generated directly from semantic HTML markup into a high-precision vector PDF document.</p>' },
     ],
   },
   {
@@ -564,7 +565,7 @@ export const PDF_TOOLS: StudioTool[] = [
     engineLabel: 'Marked AST + pdf-lib Typesetter',
     outputExt: 'pdf',
     params: [
-      { key: 'markdownText', label: 'Markdown Content', type: 'text', defaultValue: '# Technical Architecture Specification\n\n## 1. Executive Summary\n- Zero-latency local processing\n- Hybrid Gemini AI document intelligence\n- Full ISO PDF/A compliance' },
+      { key: 'markdownText', label: 'Markdown Content', type: 'textarea', defaultValue: '# Technical Architecture Specification\n\n## 1. Executive Summary\n- Zero-latency local processing\n- Hybrid Gemini AI document intelligence\n- Full ISO PDF/A compliance' },
     ],
   },
   {
@@ -579,7 +580,7 @@ export const PDF_TOOLS: StudioTool[] = [
     engineLabel: 'pdf-lib Monospace/Serif Typesetter',
     outputExt: 'pdf',
     params: [
-      { key: 'plainText', label: 'Plain Text Content', type: 'text', defaultValue: 'FileWorks — Plain Text to PDF Document.\nAll line breaks, paragraphs, and typography settings are preserved.' },
+      { key: 'plainText', label: 'Plain Text Content', type: 'textarea', defaultValue: 'FileWorks — Plain Text to PDF Document.\nAll line breaks, paragraphs, and typography settings are preserved.' },
       { key: 'fontSize', label: 'Font Size (pt)', type: 'range', defaultValue: 12, min: 8, max: 24, step: 1 },
     ],
   },
@@ -597,8 +598,8 @@ export const PDF_TOOLS: StudioTool[] = [
     engineLabel: '@pdfsmaller/pdf-encrypt-lite (RC4/AES)',
     outputExt: 'pdf',
     params: [
-      { key: 'userPassword', label: 'User Password (Required to Open)', type: 'text', defaultValue: 'fileworks2026' },
-      { key: 'ownerPassword', label: 'Owner Password (Master Permissions)', type: 'text', defaultValue: 'admin2026' },
+      { key: 'userPassword', label: 'User Password (Required to Open)', type: 'password', defaultValue: 'fileworks2026' },
+      { key: 'ownerPassword', label: 'Owner Password (Master Permissions)', type: 'password', defaultValue: 'admin2026' },
     ],
   },
   {
@@ -613,7 +614,7 @@ export const PDF_TOOLS: StudioTool[] = [
     engineLabel: 'pdf-lib Clean Stream Rebuilder',
     outputExt: 'pdf',
     params: [
-      { key: 'currentPassword', label: 'Current Unlock Password', type: 'text', defaultValue: 'fileworks2026' },
+      { key: 'currentPassword', label: 'Current Unlock Password', type: 'password', defaultValue: 'fileworks2026' },
     ],
   },
   {
@@ -628,7 +629,7 @@ export const PDF_TOOLS: StudioTool[] = [
     engineLabel: '@pdfsmaller/pdf-encrypt-lite Bitmask',
     outputExt: 'pdf',
     params: [
-      { key: 'ownerPassword', label: 'Owner Password', type: 'text', defaultValue: 'owner-lock-2026' },
+      { key: 'ownerPassword', label: 'Owner Password', type: 'password', defaultValue: 'owner-lock-2026' },
       { key: 'allowPrinting', label: 'Allow Printing', type: 'boolean', defaultValue: false },
       { key: 'allowModifying', label: 'Allow Modifying Document', type: 'boolean', defaultValue: false },
       { key: 'allowCopying', label: 'Allow Copying Text & Graphics', type: 'boolean', defaultValue: false },
@@ -685,6 +686,8 @@ export const PDF_TOOLS: StudioTool[] = [
       { key: 'signerName', label: 'Signer Full Name', type: 'text', defaultValue: 'Alex Rivera, Chief Architect' },
       { key: 'signReason', label: 'Signing Reason', type: 'text', defaultValue: 'Approved for Production Release' },
       { key: 'position', label: 'Stamp Position', type: 'select', defaultValue: 'bottom-right', options: [{ label: 'Bottom Right', value: 'bottom-right' }, { label: 'Bottom Left', value: 'bottom-left' }, { label: 'Top Right', value: 'top-right' }] },
+      { key: 'targetPages', label: 'Apply Signature On', type: 'select', defaultValue: 'last', options: [{ label: 'Last Page (Default)', value: 'last' }, { label: 'First Page', value: 'first' }, { label: 'All Pages', value: 'all' }, { label: 'Custom Page Range', value: 'custom' }] },
+      { key: 'customPageRange', label: 'Custom Pages (e.g. 1, 3-5)', type: 'text', defaultValue: '1' },
     ],
   },
   {
@@ -753,6 +756,8 @@ export const PDF_TOOLS: StudioTool[] = [
       { key: 'overlayText', label: 'Insert Text Block', type: 'text', defaultValue: 'APPROVED — Engineering Review Completed' },
       { key: 'xCoord', label: 'Horizontal Offset (pt)', type: 'range', defaultValue: 60, min: 20, max: 450, step: 5 },
       { key: 'yCoord', label: 'Vertical Offset from Bottom (pt)', type: 'range', defaultValue: 720, min: 40, max: 780, step: 5 },
+      { key: 'targetPage', label: 'Target Page Number', type: 'number', defaultValue: 1, min: 1, max: 9999 },
+      { key: 'applyAllPages', label: 'Apply to all pages', type: 'boolean', defaultValue: false },
       { key: 'drawShapeBox', label: 'Wrap text in highlighted callout box', type: 'boolean', defaultValue: true },
     ],
   },
@@ -787,6 +792,8 @@ export const PDF_TOOLS: StudioTool[] = [
     params: [
       { key: 'placement', label: 'Image Stamp Position', type: 'select', defaultValue: 'top-right', options: [{ label: 'Top Right Header Stamp', value: 'top-right' }, { label: 'Bottom Right Corner', value: 'bottom-right' }, { label: 'Center Page', value: 'center' }] },
       { key: 'scalePercent', label: 'Stamp Scale (%)', type: 'range', defaultValue: 25, min: 10, max: 80, step: 5 },
+      { key: 'targetPage', label: 'Target Page Number', type: 'number', defaultValue: 1, min: 1, max: 9999 },
+      { key: 'applyAllPages', label: 'Apply to all pages', type: 'boolean', defaultValue: false },
     ],
   },
   {
@@ -804,6 +811,7 @@ export const PDF_TOOLS: StudioTool[] = [
       { key: 'prefix', label: 'Case / Bates Prefix', type: 'text', defaultValue: 'EXHIBIT-A-' },
       { key: 'digits', label: 'Zero-Padding Digits', type: 'number', defaultValue: 6, min: 4, max: 10 },
       { key: 'startSeq', label: 'Starting Sequence Number', type: 'number', defaultValue: 1001, min: 1, max: 999999 },
+      { key: 'position', label: 'Stamp Corner', type: 'select', defaultValue: 'bottom-right', options: [{ label: 'Bottom Right', value: 'bottom-right' }, { label: 'Bottom Left', value: 'bottom-left' }, { label: 'Top Right', value: 'top-right' }, { label: 'Top Left', value: 'top-left' }] },
     ],
   },
   {
@@ -821,6 +829,8 @@ export const PDF_TOOLS: StudioTool[] = [
       { key: 'toolMode', label: 'Drawing Instrument', type: 'select', defaultValue: 'highlighter', options: [{ label: 'Neon Highlighter Markup', value: 'highlighter' }, { label: 'Freehand Ink Pen Signature/Curve', value: 'pen' }] },
       { key: 'strokeWidth', label: 'Stroke Width (pt)', type: 'range', defaultValue: 12, min: 2, max: 28, step: 2 },
       { key: 'strokeColor', label: 'Ink Color', type: 'color', defaultValue: '#FACC15' },
+      { key: 'targetPage', label: 'Default Page (when using quick stroke)', type: 'number', defaultValue: 1, min: 1, max: 9999 },
+      { key: 'applyAllPages', label: 'Repeat strokes on all pages', type: 'boolean', defaultValue: false },
     ],
   },
   {
@@ -836,7 +846,9 @@ export const PDF_TOOLS: StudioTool[] = [
     outputExt: 'pdf',
     params: [
       { key: 'author', label: 'Reviewer Name', type: 'text', defaultValue: 'Senior Legal Counsel' },
-      { key: 'commentText', label: 'Annotation Note Content', type: 'text', defaultValue: 'Please verify section 4.2 compliance figures prior to filing.' },
+      { key: 'commentText', label: 'Annotation Note Content', type: 'textarea', defaultValue: 'Please verify section 4.2 compliance figures prior to filing.' },
+      { key: 'targetPage', label: 'Target Page Number', type: 'number', defaultValue: 1, min: 1, max: 9999 },
+      { key: 'applyAllPages', label: 'Apply to all pages', type: 'boolean', defaultValue: false },
     ],
   },
 
@@ -1258,6 +1270,8 @@ export const PDF_TOOLS: StudioTool[] = [
       },
       { key: 'taxPercent', label: 'Sales Tax / VAT Rate (%)', type: 'number', defaultValue: 8.5, min: 0, max: 50, step: 0.5 },
       { key: 'currencySymbol', label: 'Currency Symbol / Code', type: 'text', defaultValue: '$' },
+      { key: 'dueDate', label: 'Payment Terms / Due Date', type: 'text', defaultValue: 'Net 30 · Due Upon Receipt' },
+      { key: 'footerNote', label: 'Footer Note / Bank Instructions', type: 'text', defaultValue: 'Thank you for your business. Please include invoice number on transfer.' },
     ],
   },
 ];
@@ -1367,6 +1381,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     params: [
       { key: 'radius', label: 'Corner Radius (px)', type: 'range', defaultValue: 48, min: 4, max: 300, step: 4 },
       { key: 'borderWidth', label: 'Optional Frame Stroke (px)', type: 'range', defaultValue: 0, min: 0, max: 20, step: 1 },
+      { key: 'borderColor', label: 'Frame Stroke Color', type: 'color', defaultValue: '#3B82F6' },
     ],
   },
   {
@@ -1788,6 +1803,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     supportsBatch: true,
     params: [
       { key: 'gridLayout', label: 'Collage Layout', type: 'select', defaultValue: '2x2', options: [{ label: '2×2 Quad Grid', value: '2x2' }, { label: '3-Column Triptych', value: '1x3' }, { label: '1 Hero + 2 Side Split', value: 'hero-split' }] },
+      { key: 'aspectRatio', label: 'Output Aspect Ratio', type: 'select', defaultValue: '1:1', options: [{ label: '1:1 Square', value: '1:1' }, { label: '4:3 Classic', value: '4:3' }, { label: '16:9 Widescreen', value: '16:9' }] },
       { key: 'gutter', label: 'Grid Gutter Spacing (px)', type: 'range', defaultValue: 16, min: 0, max: 48, step: 4 },
       { key: 'bgColor', label: 'Frame Background Color', type: 'color', defaultValue: '#0F172A' },
     ],
@@ -1806,6 +1822,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     supportsBatch: true,
     params: [
       { key: 'direction', label: 'Stitch Direction', type: 'select', defaultValue: 'vertical', options: [{ label: 'Vertical Long Scroll', value: 'vertical' }, { label: 'Horizontal Panorama Strip', value: 'horizontal' }] },
+      { key: 'fitMode', label: 'Alignment & Scaling Mode', type: 'select', defaultValue: 'match-edge', options: [{ label: 'Match Edge Size (Seamless)', value: 'match-edge' }, { label: 'Keep Original Proportions (Center)', value: 'center-canvas' }] },
     ],
   },
   {
@@ -1822,6 +1839,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     supportsBatch: true,
     params: [
       { key: 'blendMode', label: 'Stack Blend Mode', type: 'select', defaultValue: 'screen', options: [{ label: 'Screen (Lighten Stack)', value: 'screen' }, { label: 'Multiply (Density Stack)', value: 'multiply' }, { label: 'Overlay (High Contrast)', value: 'overlay' }, { label: 'Difference (Alignment Check)', value: 'difference' }] },
+      { key: 'layerOpacity', label: 'Upper Layer Opacity (%)', type: 'range', defaultValue: 75, min: 10, max: 100, step: 5 },
     ],
   },
   {
@@ -1915,6 +1933,28 @@ export const IMAGE_TOOLS: StudioTool[] = [
     engineLabel: 'Multi-Stop Mesh & Linear Gradient Synthesizer',
     outputExt: 'png',
     params: [
+      {
+        key: 'resolutionPreset',
+        label: 'Output Wallpaper Resolution',
+        type: 'select',
+        defaultValue: '1280x720',
+        options: [
+          { label: '1080 × 1920 (Mobile / Story)', value: '1080x1920' },
+          { label: '1280 × 720 (HD Landscape)', value: '1280x720' },
+          { label: '1920 × 1080 (Full HD)', value: '1920x1080' },
+          { label: '3840 × 2160 (4K UHD)', value: '3840x2160' },
+        ],
+      },
+      {
+        key: 'gradientType',
+        label: 'Gradient Geometry',
+        type: 'select',
+        defaultValue: 'linear',
+        options: [
+          { label: 'Linear Directional Sweep', value: 'linear' },
+          { label: 'Radial Center Glow', value: 'radial' },
+        ],
+      },
       { key: 'colorStart', label: 'Primary Stop Color', type: 'color', defaultValue: '#0F172A' },
       { key: 'colorMid', label: 'Midpoint Accent Color', type: 'color', defaultValue: '#3B82F6' },
       { key: 'colorEnd', label: 'End Stop Color', type: 'color', defaultValue: '#6366F1' },
@@ -2146,6 +2186,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
           { label: 'Single High-Res Biometric ID Portrait', value: 'single' },
         ],
       },
+      { key: 'headOffset', label: 'Vertical Head Framing Offset (%)', type: 'range', defaultValue: 0, min: -30, max: 30, step: 2, unit: '%' },
       { key: 'bgTint', label: 'Backdrop Clean Border Color', type: 'color', defaultValue: '#FFFFFF' },
     ],
   },

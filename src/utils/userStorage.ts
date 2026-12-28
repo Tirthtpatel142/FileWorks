@@ -194,22 +194,89 @@ function openWorkspaceDb(): Promise<IDBDatabase | null> {
   });
 }
 
+const MAX_PERSISTED_ITEM_BYTES = 4 * 1024 * 1024;
+const MAX_PERSISTED_SNAPSHOT_BYTES = 15 * 1024 * 1024;
+
+function compactSnapshotForPersistence(snapshot: UserWorkspaceSnapshot): UserWorkspaceSnapshot {
+  let remainingBudget = MAX_PERSISTED_SNAPSHOT_BYTES;
+
+  const canKeepBlob = (byteLength: number): boolean => {
+    if (byteLength <= 0 || byteLength > MAX_PERSISTED_ITEM_BYTES) return false;
+    if (remainingBudget - byteLength < 0) return false;
+    remainingBudget -= byteLength;
+    return true;
+  };
+
+  const compactFilesByToolId: Record<string, any[]> = {};
+  for (const [tid, list] of Object.entries(snapshot.filesByToolId || {})) {
+    if (!Array.isArray(list)) continue;
+    compactFilesByToolId[tid] = list.slice(0, 12).map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const pdfBytesLen = item.pdfBytes?.byteLength || 0;
+      const rawBytesLen = item.rawBytes?.byteLength || 0;
+      const dataUrlLen = typeof item.imageDataUrl === 'string' ? item.imageDataUrl.length : 0;
+      const estLen = Math.max(pdfBytesLen, rawBytesLen, dataUrlLen);
+      if (canKeepBlob(estLen)) return item;
+      return {
+        ...item,
+        pdfBytes: undefined,
+        rawBytes: undefined,
+        imageDataUrl: undefined,
+        persistedMetadataOnly: true,
+      };
+    });
+  }
+
+  const compactCompletedOutputs = (snapshot.completedOutputs || []).slice(0, 30).map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const len = item.outputBytes?.byteLength || 0;
+    if (canKeepBlob(len)) return item;
+    return {
+      ...item,
+      outputBytes: new Uint8Array(0),
+      imageDataUrl: undefined,
+    };
+  });
+
+  const compactImportedHistory = (snapshot.importedHistory || []).slice(0, 30).map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const len = item.bytes?.byteLength || 0;
+    if (canKeepBlob(len)) return item;
+    return {
+      ...item,
+      bytes: new Uint8Array(0),
+      imageDataUrl: undefined,
+    };
+  });
+
+  return {
+    ...snapshot,
+    filesByToolId: compactFilesByToolId,
+    completedOutputs: compactCompletedOutputs,
+    importedHistory: compactImportedHistory,
+    resultByToolId: {},
+  };
+}
+
 export async function saveUserWorkspaceSnapshot(
   uid: string,
   snapshot: UserWorkspaceSnapshot
 ): Promise<void> {
   if (!uid) return;
   const key = getUserStorageKey(uid, 'workspace_v1');
-  memoryWorkspaceStore.set(key, structuredClone ? structuredClone(snapshot) : snapshot);
+  const compacted = compactSnapshotForPersistence(snapshot);
 
   const db = await openWorkspaceDb();
-  if (!db) return;
+  if (!db) {
+    memoryWorkspaceStore.set(key, compacted);
+    return;
+  }
 
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      store.put(snapshot, key);
+      store.put(compacted, key);
       tx.oncomplete = () => {
         db.close();
         resolve();
@@ -261,7 +328,7 @@ export async function loadUserWorkspaceSnapshot(uid: string): Promise<UserWorksp
   if (fromMem) {
     return {
       ...createEmptyUserWorkspace(),
-      ...(structuredClone ? structuredClone(fromMem) : fromMem),
+      ...fromMem,
     };
   }
 

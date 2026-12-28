@@ -43,6 +43,7 @@ import {
   GITHUB_RELEASES_PAGE_URL,
   GITHUB_APK_WORKFLOW_URL,
 } from '../utils/platformRuntime';
+import { saveBytesNativelyOrDownload } from '../utils/nativeAndroidBridge';
 import { AnimatedCircularIcon } from './AnimatedMotion';
 
 /**
@@ -1048,7 +1049,7 @@ const CatalogToolCard = React.memo<{
                     : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
                 }`}
               >
-                {tool.studio === 'extra' ? 'DATA' : tool.studio.toUpperCase()} #
+                {tool.studio === 'extra' ? 'CALC' : tool.studio.toUpperCase()} #
                 {String(tool.number).padStart(2, '0')}
               </span>
               <span className="text-[10px] text-slate-400 mt-0.5 truncate max-w-[140px]">
@@ -1131,7 +1132,7 @@ export const UnifiedToolCatalogGrid: React.FC<{
       { id: 'all', label: 'All', count: tools.length },
       { id: 'pdf', label: 'PDF', count: pdfCount },
       { id: 'image', label: 'Image', count: imageCount },
-      { id: 'extra', label: 'Data / Art', count: extraCount },
+      { id: 'extra', label: 'Calc & Convert', count: extraCount },
       { id: 'favorites', label: 'Favorites', count: pinnedToolIds.length },
       { id: 'recent', label: 'Recent', count: recentToolIds.length },
     ];
@@ -1405,15 +1406,9 @@ export const StudioScratchpadDrawer: React.FC<{
 
   const handleExportTxt = () => {
     if (!onRequireAuth('export Studio Scratchpad notes (.txt)')) return;
-    const blob = new Blob([value || ''], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `fileworks-scratchpad-${new Date().toISOString().slice(0, 10)}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const bytes = new TextEncoder().encode(value || '');
+    const fileName = `fileworks-scratchpad-${new Date().toISOString().slice(0, 10)}.txt`;
+    void saveBytesNativelyOrDownload(fileName, 'text/plain;charset=utf-8', bytes);
   };
 
   return (

@@ -109,7 +109,14 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
 
   const normalizedQuery = query.trim().toLowerCase();
   const filteredActions = quickActions.filter((action) => {
-    if (!normalizedQuery) return true;
+    if (!normalizedQuery) {
+      if (studioFilter === 'all') return true;
+      const hay = `${action.id} ${action.label} ${action.subtitle}`.toLowerCase();
+      if (studioFilter === 'pdf') return /pdf|merge|split|compress|theme/.test(hay);
+      if (studioFilter === 'image') return /image|crop|resize|theme/.test(hay);
+      if (studioFilter === 'extra') return /calc|convert|extra|theme/.test(hay);
+      return false;
+    }
     return (
       action.label.toLowerCase().includes(normalizedQuery) ||
       action.subtitle.toLowerCase().includes(normalizedQuery)
@@ -179,7 +186,8 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
           transition={{ duration: 0.18 }}
           onWheel={(e) => e.stopPropagation()}
           onTouchMove={(e) => e.preventDefault()}
-          className="fixed inset-0 z-50 flex items-start justify-center pt-10 sm:pt-16 px-3 sm:px-4 bg-slate-950/72 scroll-lock-backdrop"
+          style={{ paddingTop: 'calc(2.5rem + var(--safe-top))' }}
+          className="fixed inset-0 z-50 flex items-start justify-center px-3 sm:px-4 pb-4 bg-slate-950/72 scroll-lock-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="Global Studio Command Palette"

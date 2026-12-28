@@ -31,6 +31,7 @@ import {
   detectCapacitorNative,
   formatExecutionBadge,
 } from '../utils/platformRuntime';
+import { saveBytesNativelyOrDownload } from '../utils/nativeAndroidBridge';
 import {
   BinaryHexFormat,
   BinaryHexDelimiter,
@@ -101,23 +102,13 @@ function uint8ArrayToDataUrl(bytes: Uint8Array, mimeType = 'image/png'): string 
   return `data:${mimeType};base64,${btoa(binary)}`;
 }
 
-function rawDownloadBlobBytes(fileName: string, mimeType: string, bytes: Uint8Array) {
-  const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
-    type: mimeType,
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 2500);
+async function rawDownloadBlobBytes(fileName: string, mimeType: string, bytes: Uint8Array) {
+  return saveBytesNativelyOrDownload(fileName, mimeType, bytes);
 }
 
-function rawDownloadTextFile(fileName: string, content: string, mimeType = 'text/plain;charset=utf-8') {
+async function rawDownloadTextFile(fileName: string, content: string, mimeType = 'text/plain;charset=utf-8') {
   const bytes = new TextEncoder().encode(content);
-  rawDownloadBlobBytes(fileName, mimeType, bytes);
+  return rawDownloadBlobBytes(fileName, mimeType, bytes);
 }
 
 export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProps> = ({
@@ -134,7 +125,11 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
 }) => {
   const downloadBlobBytes = (fileName: string, mimeType: string, bytes: Uint8Array) => {
     if (isGuestMode && onRequireLogin && !onRequireLogin('download files')) return;
-    rawDownloadBlobBytes(fileName, mimeType, bytes);
+    void rawDownloadBlobBytes(fileName, mimeType, bytes).then((res) => {
+      if (res.mode === 'android-downloads' && res.savedLocation) {
+        onNotify(`Saved ${fileName} to ${res.savedLocation}`, 'success');
+      }
+    });
   };
 
   const downloadTextFile = (
@@ -143,7 +138,11 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
     mimeType = 'text/plain;charset=utf-8'
   ) => {
     if (isGuestMode && onRequireLogin && !onRequireLogin('download files')) return;
-    rawDownloadTextFile(fileName, content, mimeType);
+    void rawDownloadTextFile(fileName, content, mimeType).then((res) => {
+      if (res.mode === 'android-downloads' && res.savedLocation) {
+        onNotify(`Saved ${fileName} to ${res.savedLocation}`, 'success');
+      }
+    });
   };
   const fileInputRef = useRef<HTMLInputElement>(null);
   const txtInputRef = useRef<HTMLInputElement>(null);
@@ -353,8 +352,11 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
     const img = new Image();
     img.onload = () => {
       if (cancelled) return;
-      const w = img.naturalWidth || img.width || 120;
-      const h = img.naturalHeight || img.height || 120;
+      const origW = img.naturalWidth || img.width || 120;
+      const origH = img.naturalHeight || img.height || 120;
+      const scaleDown = Math.min(1, 600 / Math.max(origW, origH));
+      const w = Math.max(1, Math.round(origW * scaleDown));
+      const h = Math.max(1, Math.round(origH * scaleDown));
       const c = document.createElement('canvas');
       c.width = w;
       c.height = h;
@@ -1813,6 +1815,15 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
 
                   {renderSingleImageDropzone('Upload a lossless Stego PNG image to extract its hidden message')}
 
+                  {activeFile?.name && /\.(jpe?g|webp|avif)$/i.test(activeFile.name) && (
+                    <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        Lossy format detected (<strong>{activeFile.name}</strong>). JPEG/WebP compression destroys pixel LSB bits — upload the original lossless <code>.png</code> Stego image.
+                      </span>
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
                       Decryption Passphrase (If Protected)
@@ -1919,7 +1930,7 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                 <div className="glass-card rounded-2xl p-4 space-y-4">
                   <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center justify-between">
                     <span>1. Payload &amp; Code Styling</span>
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       <button
                         type="button"
                         onClick={() => setT60InputText('https://fileworks.app')}
@@ -1940,6 +1951,13 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                         className="px-2 py-0.5 text-[10px] font-mono glass-well hover:border-indigo-500 rounded-full transition-colors"
                       >
                         SKU
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setT60InputText('upi://pay?pa=merchant@okaxis&pn=FileWorks&am=499.00&cu=INR')}
+                        className="px-2 py-0.5 text-[10px] font-mono glass-well hover:border-indigo-500 rounded-full transition-colors"
+                      >
+                        UPI
                       </button>
                     </div>
                   </div>

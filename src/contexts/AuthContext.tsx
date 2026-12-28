@@ -12,7 +12,11 @@ import {
   User as FirebaseUser,
 } from 'firebase/auth';
 import { auth, googleProvider, isFirebaseConfigured, firebaseProjectId } from '../lib/firebase';
-import { broadcastAuthStateSync, subscribeAuthStateSync } from '../utils/platformRuntime';
+import {
+  broadcastAuthStateSync,
+  detectCapacitorNative,
+  subscribeAuthStateSync,
+} from '../utils/platformRuntime';
 
 export interface StudioAuthUser {
   uid: string;
@@ -407,9 +411,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const signInWithGoogle = async (): Promise<StudioAuthUser | void> => {
+    const isApk = detectCapacitorNative();
     if (!auth || !googleProvider) {
       throw new Error(
-        'Firebase Google Sign-In is not configured. Please check VITE_FIREBASE_* or firebase-applet-config.json.'
+        isApk
+          ? 'Google Sign-In is unavailable inside the offline Android APK WebView. Please sign in or create an account with Email & Password below (works 100% offline).'
+          : 'Firebase Google Sign-In is not configured. Please check VITE_FIREBASE_* or firebase-applet-config.json.'
       );
     }
     try {
@@ -419,7 +426,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(mapped);
       return mapped;
     } catch (err: any) {
-      const code = err?.code || '';
+      const code = String(err?.code || '');
+      if (isApk) {
+        throw new Error(
+          'Google Sign-In is restricted inside the standalone Android APK WebView or offline mode. Please sign in with Email & Password below (works 100% offline on this device).'
+        );
+      }
       const isMobileOrPopupBlocked =
         code === 'auth/popup-blocked' ||
         code === 'auth/operation-not-supported-in-this-environment';

@@ -229,53 +229,127 @@ public class MainActivity extends BridgeActivity {
             runOnUiThread(() -> moveTaskToBack(true));
         }
 
+        private String writeBytesToDownloads(byte[] bytes, String fileName, String mimeType) throws Exception {
+            String safeName = sanitizeFileName(fileName);
+            String resolvedMime = (mimeType != null && !mimeType.isEmpty())
+                ? mimeType
+                : "application/octet-stream";
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                values.put(MediaStore.Downloads.MIME_TYPE, resolvedMime);
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/FileWorks");
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                Uri itemUri = resolver.insert(collection, values);
+                if (itemUri != null) {
+                    try (OutputStream os = resolver.openOutputStream(itemUri)) {
+                        if (os != null) {
+                            os.write(bytes);
+                            os.flush();
+                        }
+                    }
+                    values.clear();
+                    values.put(MediaStore.Downloads.IS_PENDING, 0);
+                    resolver.update(itemUri, values, null, null);
+                    return "Downloads/FileWorks/" + safeName;
+                }
+            }
+
+            File baseDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            if (baseDir == null) baseDir = getFilesDir();
+            File fwDir = new File(baseDir, "FileWorks");
+            if (!fwDir.exists()) fwDir.mkdirs();
+            File target = new File(fwDir, safeName);
+            try (FileOutputStream fos = new FileOutputStream(target)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            return "Downloads/FileWorks/" + safeName;
+        }
+
+        private final java.util.Map<String, java.io.ByteArrayOutputStream> pendingSaveChunks =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+        @JavascriptInterface
+        public String beginSaveDownload(String transferId) {
+            JSONObject out = new JSONObject();
+            try {
+                if (transferId == null || transferId.trim().isEmpty()) {
+                    out.put("ok", false);
+                    return out.toString();
+                }
+                pendingSaveChunks.put(transferId, new java.io.ByteArrayOutputStream());
+                out.put("ok", true);
+                return out.toString();
+            } catch (Exception e) {
+                try {
+                    out.put("ok", false);
+                } catch (Exception ignored) {}
+                return out.toString();
+            }
+        }
+
+        @JavascriptInterface
+        public String appendSaveChunk(String transferId, String base64Chunk) {
+            JSONObject out = new JSONObject();
+            try {
+                java.io.ByteArrayOutputStream stream = pendingSaveChunks.get(transferId);
+                if (stream == null) {
+                    out.put("ok", false);
+                    return out.toString();
+                }
+                byte[] chunk = Base64.decode(base64Chunk, Base64.DEFAULT);
+                stream.write(chunk);
+                out.put("ok", true);
+                return out.toString();
+            } catch (Exception e) {
+                pendingSaveChunks.remove(transferId);
+                try {
+                    out.put("ok", false);
+                } catch (Exception ignored) {}
+                return out.toString();
+            }
+        }
+
+        @JavascriptInterface
+        public String finishSaveDownload(String transferId, String fileName, String mimeType) {
+            JSONObject out = new JSONObject();
+            java.io.ByteArrayOutputStream stream = pendingSaveChunks.remove(transferId);
+            if (stream == null) {
+                try {
+                    out.put("ok", false);
+                    out.put("error", "Missing chunked transfer buffer");
+                } catch (Exception ignored) {}
+                return out.toString();
+            }
+            try {
+                byte[] bytes = stream.toByteArray();
+                stream.close();
+                String location = writeBytesToDownloads(bytes, fileName, mimeType);
+                out.put("ok", true);
+                out.put("location", location);
+                return out.toString();
+            } catch (Exception e) {
+                try {
+                    out.put("ok", false);
+                    out.put("error", String.valueOf(e.getMessage()));
+                } catch (Exception ignored) {}
+                return out.toString();
+            }
+        }
+
         @JavascriptInterface
         public String saveToDownloads(String base64Data, String fileName, String mimeType) {
             JSONObject out = new JSONObject();
             try {
                 byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
-                String safeName = sanitizeFileName(fileName);
-                String resolvedMime = (mimeType != null && !mimeType.isEmpty())
-                    ? mimeType
-                    : "application/octet-stream";
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    ContentResolver resolver = getContentResolver();
-                    ContentValues values = new ContentValues();
-                    values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
-                    values.put(MediaStore.Downloads.MIME_TYPE, resolvedMime);
-                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/FileWorks");
-                    values.put(MediaStore.Downloads.IS_PENDING, 1);
-
-                    Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
-                    Uri itemUri = resolver.insert(collection, values);
-                    if (itemUri != null) {
-                        try (OutputStream os = resolver.openOutputStream(itemUri)) {
-                            if (os != null) {
-                                os.write(bytes);
-                                os.flush();
-                            }
-                        }
-                        values.clear();
-                        values.put(MediaStore.Downloads.IS_PENDING, 0);
-                        resolver.update(itemUri, values, null, null);
-                        out.put("ok", true);
-                        out.put("location", "Downloads/FileWorks/" + safeName);
-                        return out.toString();
-                    }
-                }
-
-                File baseDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-                if (baseDir == null) baseDir = getFilesDir();
-                File fwDir = new File(baseDir, "FileWorks");
-                if (!fwDir.exists()) fwDir.mkdirs();
-                File target = new File(fwDir, safeName);
-                try (FileOutputStream fos = new FileOutputStream(target)) {
-                    fos.write(bytes);
-                    fos.flush();
-                }
+                String location = writeBytesToDownloads(bytes, fileName, mimeType);
                 out.put("ok", true);
-                out.put("location", "Downloads/FileWorks/" + safeName);
+                out.put("location", location);
                 return out.toString();
             } catch (Exception e) {
                 try {
@@ -503,6 +577,38 @@ def generate_icons_and_splash() -> None:
         canvas.convert("RGB").save(splash_path, "PNG")
 
 
+def patch_file_paths() -> None:
+    file_paths_xml = RES_DIR / "xml" / "file_paths.xml"
+    file_paths_xml.parent.mkdir(parents=True, exist_ok=True)
+    if file_paths_xml.exists():
+        content = file_paths_xml.read_text(encoding="utf-8")
+        if 'path="shared/"' not in content and "path='shared/'" not in content:
+            if "</paths>" in content:
+                content = content.replace(
+                    "</paths>",
+                    '    <cache-path name="shared" path="shared/" />\n</paths>',
+                    1,
+                )
+            else:
+                content = (
+                    '<?xml version="1.0" encoding="utf-8"?>\n'
+                    "<paths>\n"
+                    '    <external-path name="my_images" path="." />\n'
+                    '    <cache-path name="shared" path="shared/" />\n'
+                    "</paths>\n"
+                )
+            file_paths_xml.write_text(content, encoding="utf-8")
+    else:
+        file_paths_xml.write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            "<paths>\n"
+            '    <external-path name="my_images" path="." />\n'
+            '    <cache-path name="shared" path="shared/" />\n'
+            "</paths>\n",
+            encoding="utf-8",
+        )
+
+
 def verify_output() -> None:
     if not PUBLIC_ASSETS_INDEX.is_file():
         raise RuntimeError(f"Offline bundle missing: {PUBLIC_ASSETS_INDEX}")
@@ -517,6 +623,11 @@ def verify_output() -> None:
     assert "setOnApplyWindowInsetsListener" in ma_text, "WindowInsets listener missing"
     assert "--android-status-bar-height" in ma_text, "Status bar CSS var injector missing"
     assert "FileWorksNativeBridge" in ma_text, "FileWorksNative bridge missing"
+    assert "beginSaveDownload" in ma_text, "Chunked save bridge missing"
+    file_paths_xml = RES_DIR / "xml" / "file_paths.xml"
+    assert file_paths_xml.is_file() and 'path="shared/"' in file_paths_xml.read_text(encoding="utf-8"), (
+        "FileProvider shared cache-path missing in file_paths.xml"
+    )
     assert STYLES_V28_PATH.is_file(), "styles-v28.xml cutout mode missing"
     png_count = len(list(RES_DIR.rglob("ic_launcher*.png")))
     assert png_count >= 15, f"Expected 15+ launcher PNGs, found {png_count}"
@@ -528,6 +639,7 @@ def main() -> int:
         print("ERROR: android/ directory not found. Run `npx cap add android` first.", file=sys.stderr)
         return 1
     patch_manifest()
+    patch_file_paths()
     patch_strings()
     patch_styles_and_main_activity()
     patch_gradle()
