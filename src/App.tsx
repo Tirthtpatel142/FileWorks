@@ -68,6 +68,7 @@ import {
   GripVertical,
   Lock,
   EyeOff,
+  Clock,
 } from 'lucide-react';
 import {
   FileWorksLogo,
@@ -112,10 +113,11 @@ import {
   executeImageStudioTool,
   ImageExecutionResult,
   AdditionalImageInput,
+  uint8ArrayToDataUrl,
 } from './utils/imageWorkerEngine';
 import { CommandSearchModal, type CommandPaletteAction } from './components/CommandSearchModal';
 import { ExtraToolsWorkbench } from './components/ExtraToolsWorkbench';
-import { PdfjsCanvasViewer, type PdfDrawStroke } from './components/PdfjsCanvasViewer';
+import { PdfjsCanvasViewer, PdfPageCardThumbnail, type PdfDrawStroke } from './components/PdfjsCanvasViewer';
 import { LiveImageInteractiveStage } from './components/LiveImageInteractiveStage';
 import type {
   AuditLogEntry,
@@ -332,9 +334,9 @@ const MULTI_OUTPUT_TOOL_IDS = new Set([
   'pdf-48-extract-images',
   'img-2-batch-resize',
   'img-4-batch-crop',
-  'img-8-split',
+  'img-8-cut-out-split',
   'img-19-gif-to-images',
-  'img-51-social-media-kit',
+  'img-51-social-kit-zip',
 ]);
 
 const LIVE_DEBOUNCED_IMAGE_PREVIEW_IDS = new Set([
@@ -344,13 +346,13 @@ const LIVE_DEBOUNCED_IMAGE_PREVIEW_IDS = new Set([
   'img-25-colorizer',
   'img-26-docshadow',
   'img-27-dehaze',
-  'img-40-palette-generator',
+  'img-40-palette-gen',
   'img-43-screenshot-frame',
   'img-46-pixelation',
   'img-47-artistic',
   'img-49-glitch-distortion',
   'img-52-duotone-studio',
-  'img-53-grid-split',
+  'img-53-histogram-analyzer',
   'img-55-tile-pattern',
 ]);
 
@@ -362,13 +364,12 @@ function getAcceptForTool(tool: StudioTool): string {
   if (tool.studio === 'image') {
     return 'image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg,.tiff,.tif,.heif,.avif,.jxl,.ico';
   }
-  if (tool.id === 'pdf-13-from-image') return 'image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg';
-  if (tool.id === 'pdf-14-html-to-pdf' || tool.id === 'pdf-27-html-to-pdf') return '.html,.htm,.txt,.pdf';
-  if (tool.id === 'pdf-15-md-to-pdf' || tool.id === 'pdf-29-markdown-to-pdf') return '.md,.markdown,.txt,.pdf';
+  if (tool.id === 'pdf-26-image-to-pdf') return 'image/*,.png,.jpg,.jpeg,.webp,.gif,.bmp,.svg';
+  if (tool.id === 'pdf-27-html-to-pdf') return '.html,.htm,.txt,.pdf';
+  if (tool.id === 'pdf-29-markdown-to-pdf') return '.md,.markdown,.txt,.pdf';
   if (tool.id === 'pdf-23-word-to-pdf') return '.doc,.docx,.txt,.rtf,.pdf';
   if (tool.id === 'pdf-24-excel-to-pdf') return '.xls,.xlsx,.csv,.txt,.pdf';
   if (tool.id === 'pdf-25-ppt-to-pdf') return '.ppt,.pptx,.txt,.pdf';
-  if (tool.id === 'pdf-26-xml-to-pdf') return '.xml,.txt,.json,.pdf';
   if (tool.id === 'pdf-30-text-to-pdf') return '.txt,.log,.csv,.md,.json,.pdf';
   return '.pdf,application/pdf,.txt,.md,.html,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.xml';
 }
@@ -673,6 +674,7 @@ const INTERACTIVE_IMAGE_STAGE_TOOL_IDS = new Set([
 ]);
 
 const LIVE_VISUAL_TOOL_IDS = new Set([
+  // 28 Interactive / Live Visual Image Editors
   'img-1-single-resize',
   'img-3-crop',
   'img-5-rotate-flip',
@@ -688,7 +690,8 @@ const LIVE_VISUAL_TOOL_IDS = new Set([
   'img-32-watermark',
   'img-36-draw-markup',
   'img-39-color-picker',
-  'img-40-palette-generator',
+  'img-40-palette-gen',
+  'img-41-gradient-maker',
   'img-42-compare-slider',
   'img-43-screenshot-frame',
   'img-45-blur-tools',
@@ -698,29 +701,26 @@ const LIVE_VISUAL_TOOL_IDS = new Set([
   'img-49-glitch-distortion',
   'img-50-passport-photo',
   'img-52-duotone-studio',
-  'img-53-grid-split',
+  'img-53-histogram-analyzer',
   'img-55-tile-pattern',
-  'pdf-2-split',
-  'pdf-3-reorder',
-  'pdf-4-remove-pages',
+  // 17 Interactive Visual PDF Editors (Non-visual split/reorder/remove/extract excluded)
   'pdf-5-nup',
   'pdf-6-rotate',
   'pdf-7-crop',
-  'pdf-8-extract-pages',
   'pdf-11-booklet',
-  'pdf-12-headers',
+  'pdf-12-trim-cut',
   'pdf-34-add-watermark',
   'pdf-36-digital-sign',
   'pdf-40-gui-editor',
-  'pdf-41-add-text',
+  'pdf-41-page-numbers',
   'pdf-42-add-image',
   'pdf-43-bates',
   'pdf-44-draw',
   'pdf-45-annotations',
   'pdf-58-header-footer',
-  'pdf-59-background',
+  'pdf-59-background-color',
   'pdf-64-exhibit-sticker',
-  'pdf-65-dark-mode',
+  'pdf-65-invert-dark-pdf',
 ]);
 
 function shouldShowToolParam(
@@ -728,6 +728,13 @@ function shouldShowToolParam(
   paramKey: string,
   toolParams: Record<string, any>
 ): boolean {
+  if (
+    (toolId === 'pdf-27-html-to-pdf' && paramKey === 'htmlSource') ||
+    (toolId === 'pdf-29-markdown-to-pdf' && paramKey === 'markdownText') ||
+    (toolId === 'pdf-30-text-to-pdf' && paramKey === 'plainText')
+  ) {
+    return String(toolParams.inputMode || 'paste') !== 'file';
+  }
   if (toolId === 'pdf-2-split') {
     const mode = String(toolParams.splitMode || 'every-page');
     if (paramKey === 'chunkSize') return mode === 'chunks';
@@ -1076,6 +1083,15 @@ function FileWorksWorkspace() {
   const [stageRotateDeg, setStageRotateDeg] = useState<0 | 90 | 180 | 270>(0);
   const [stageFlipH, setStageFlipH] = useState<boolean>(false);
   const [dismissedInstallPill, setDismissedInstallPill] = useState<boolean>(false);
+  const [isMobileKeyboardOpen, setIsMobileKeyboardOpen] = useState<boolean>(false);
+  const [fileMismatchHint, setFileMismatchHint] = useState<{
+    sourceToolId: string;
+    fileName: string;
+    message: string;
+    targetToolId: string;
+    targetLabel: string;
+    loadedItem: WorkspaceFileItem;
+  } | null>(null);
 
   const pwaInstall = usePwaInstall();
 
@@ -1141,6 +1157,87 @@ function FileWorksWorkspace() {
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [isUserMenuOpen]);
+
+  // Hide mobile bottom navigation dock cleanly when virtual keyboard is open
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const isTextEntryEl = (el: EventTarget | null): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      if (el.isContentEditable) return true;
+      if (el.tagName === 'TEXTAREA') return true;
+      if (el.tagName === 'INPUT') {
+        const type = (el as HTMLInputElement).type?.toLowerCase() || 'text';
+        return !['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file'].includes(type);
+      }
+      return false;
+    };
+    const updateKeyboardState = () => {
+      const mobileScreen = window.innerWidth < 768;
+      if (!mobileScreen) {
+        document.documentElement.classList.remove('mobile-keyboard-open');
+        setIsMobileKeyboardOpen(false);
+        return;
+      }
+      const focusedInput = isTextEntryEl(document.activeElement);
+      const vv = window.visualViewport;
+      const shrunk = vv ? vv.height < window.innerHeight * 0.8 : false;
+      const next = focusedInput && (shrunk || !vv);
+      document.documentElement.classList.toggle('mobile-keyboard-open', next);
+      setIsMobileKeyboardOpen(next);
+    };
+    const onFocusOut = () => window.setTimeout(updateKeyboardState, 80);
+    document.addEventListener('focusin', updateKeyboardState);
+    document.addEventListener('focusout', onFocusOut);
+    window.visualViewport?.addEventListener('resize', updateKeyboardState);
+    window.addEventListener('resize', updateKeyboardState);
+    return () => {
+      document.removeEventListener('focusin', updateKeyboardState);
+      document.removeEventListener('focusout', onFocusOut);
+      window.visualViewport?.removeEventListener('resize', updateKeyboardState);
+      window.removeEventListener('resize', updateKeyboardState);
+      document.documentElement.classList.remove('mobile-keyboard-open');
+    };
+  }, []);
+
+  // Global Ctrl+V / Cmd+V screenshot & image paste in Image Studio
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleGlobalPaste = (e: ClipboardEvent) => {
+      if (activeSection !== 'image' || viewMode !== 'workbench') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const items = Array.from(e.clipboardData?.items || []);
+      const imgFiles: File[] = [];
+      for (const item of items) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) {
+            const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+            const named =
+              f.name && f.name !== 'image.png'
+                ? f
+                : new File([f], `pasted_image_${Date.now()}.${ext}`, { type: f.type || 'image/png' });
+            imgFiles.push(named);
+          }
+        }
+      }
+      if (imgFiles.length > 0) {
+        e.preventDefault();
+        void processIncomingFiles(imgFiles);
+        pushToast(`Pasted ${imgFiles.length} image(s) from clipboard into ${activeTool.name}`, 'success');
+      }
+    };
+    window.addEventListener('paste', handleGlobalPaste);
+    return () => window.removeEventListener('paste', handleGlobalPaste);
+  });
 
   // Sync deep-link ?section=... shortcut from PWA / TWA Launcher
   useEffect(() => {
@@ -2498,11 +2595,52 @@ function FileWorksWorkspace() {
       const bytes = new Uint8Array(buf);
       const lower = file.name.toLowerCase();
 
-      const isImageStudioUpload = targetTool.studio === 'image';
+      const isPdfMagic =
+        bytes.byteLength >= 5 &&
+        bytes[0] === 0x25 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x44 &&
+        bytes[3] === 0x46 &&
+        bytes[4] === 0x2d;
+      const isPdfUpload =
+        isPdfMagic || file.type === 'application/pdf' || /\.pdf$/i.test(lower);
       const isImageExtOrMime =
-        file.type.startsWith('image/') ||
-        /\.(png|jpe?g|webp|gif|bmp|svg|tiff?|heif|avif|jxl|ico|enc)$/i.test(lower);
+        !isPdfUpload &&
+        (file.type.startsWith('image/') ||
+          /\.(png|jpe?g|webp|gif|bmp|svg|tiff?|heif|avif|jxl|ico|enc)$/i.test(lower));
 
+      if (targetTool.studio === 'image' && isPdfUpload) {
+        let pdfPages = 1;
+        try {
+          const d = await PDFDocument.load(bytes, { ignoreEncryption: true });
+          pdfPages = Math.max(1, d.getPageCount());
+        } catch {
+          pdfPages = 1;
+        }
+        const extracted = await extractTextFromPdfBytes(bytes).catch(() => '');
+        const mismatchItem: WorkspaceFileItem = {
+          id: `file-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          kind: 'pdf',
+          sizeBytes: file.size,
+          pdfBytes: bytes,
+          rawBytes: bytes,
+          text: extracted,
+          pageCount: pdfPages,
+        };
+        setFileMismatchHint({
+          sourceToolId: targetTool.id,
+          fileName: file.name,
+          message: `"${file.name}" is a PDF document, but Image Studio tools edit raster photos. Convert PDF pages to images first?`,
+          targetToolId: 'pdf-16-to-image',
+          targetLabel: 'Open in #16 PDF to Image',
+          loadedItem: mismatchItem,
+        });
+        pushToast('Wrong file type: PDF dropped into Image tool — 1-tap switch available.', 'warning');
+        continue;
+      }
+
+      const isImageStudioUpload = targetTool.studio === 'image';
       if (isImageStudioUpload || isImageExtOrMime) {
         const dataUrl = await readFileAsDataUrl(file);
         const { dimensions, canRenderAsImg, width: natW, height: natH } = await probeImageDimensions(dataUrl, file.name);
@@ -2612,6 +2750,40 @@ function FileWorksWorkspace() {
     setShowCompareCurtain(false);
 
     if (newItems.length === 0) return;
+
+    const firstUploaded = newItems[0];
+    if (
+      targetTool.studio === 'pdf' &&
+      targetTool.id !== 'pdf-26-image-to-pdf' &&
+      targetTool.id !== 'pdf-42-add-image' &&
+      firstUploaded.kind === 'image'
+    ) {
+      setFileMismatchHint({
+        sourceToolId: targetTool.id,
+        fileName: firstUploaded.name,
+        message: `"${firstUploaded.name}" is an image file. Looking to turn this image into a PDF?`,
+        targetToolId: 'pdf-26-image-to-pdf',
+        targetLabel: 'Open in #26 Image to PDF',
+        loadedItem: firstUploaded,
+      });
+      pushToast('Image uploaded into a PDF tool — 1-tap switch to #26 Image to PDF ready.', 'info');
+    } else {
+      setFileMismatchHint((cur) => (cur?.sourceToolId === targetTool.id ? null : cur));
+    }
+
+    if (
+      targetTool.id === 'pdf-27-html-to-pdf' ||
+      targetTool.id === 'pdf-29-markdown-to-pdf' ||
+      targetTool.id === 'pdf-30-text-to-pdf'
+    ) {
+      setParamsByToolId((prev) => ({
+        ...prev,
+        [targetTool.id]: {
+          ...(prev[targetTool.id] || buildDefaultParams(targetTool)),
+          inputMode: 'file',
+        },
+      }));
+    }
 
     setBatchQueueStatusByFileId((prev) => {
       const next = { ...prev };
@@ -2831,6 +3003,15 @@ function FileWorksWorkspace() {
         ...aprev,
         [tid]: aprev[tid] === fileId ? remaining[0]?.id || null : aprev[tid],
       }));
+      if (
+        remaining.length === 0 &&
+        (tid === 'pdf-27-html-to-pdf' || tid === 'pdf-29-markdown-to-pdf' || tid === 'pdf-30-text-to-pdf')
+      ) {
+        setParamsByToolId((pp) => ({
+          ...pp,
+          [tid]: { ...(pp[tid] || buildDefaultParams(activeTool)), inputMode: 'paste' },
+        }));
+      }
       return { ...prev, [tid]: remaining };
     });
     setSelectedIdsByToolId((prev) => ({
@@ -2847,6 +3028,17 @@ function FileWorksWorkspace() {
 
   const handleClearToolFiles = () => {
     const tid = activeTool.id;
+    setFileMismatchHint((cur) => (cur?.sourceToolId === tid ? null : cur));
+    if (
+      tid === 'pdf-27-html-to-pdf' ||
+      tid === 'pdf-29-markdown-to-pdf' ||
+      tid === 'pdf-30-text-to-pdf'
+    ) {
+      setParamsByToolId((prev) => ({
+        ...prev,
+        [tid]: { ...(prev[tid] || buildDefaultParams(activeTool)), inputMode: 'paste' },
+      }));
+    }
     const removedIds = new Set((filesByToolId[tid] || []).map((f) => f.id));
     setFilesByToolId((prev) => ({ ...prev, [tid]: [] }));
     setSelectedIdsByToolId((prev) => ({ ...prev, [tid]: [] }));
@@ -3829,7 +4021,7 @@ function FileWorksWorkspace() {
       for (const stepInst of steps) {
         const { tool, params } = stepInst;
         if (tool.studio === 'pdf') {
-          const expectsImageInput = tool.id === 'pdf-13-from-image';
+          const expectsImageInput = tool.id === 'pdf-26-image-to-pdf';
           if (expectsImageInput && !currentMime.startsWith('image/') && !currentImageDataUrl) {
             throw new Error(
               `Pipeline step "${tool.name}" requires an image input from the previous step or upload.`
@@ -4008,6 +4200,112 @@ function FileWorksWorkspace() {
       imageDataUrl: item.imageDataUrl,
       previewText: textPreview,
     });
+  };
+
+  const loadWorkspaceItemIntoTool = async (
+    targetTool: StudioTool,
+    item: WorkspaceFileItem
+  ) => {
+    setFilesByToolId((prev) => ({
+      ...prev,
+      [targetTool.id]: isMultiFileToolId(targetTool.id)
+        ? [...(prev[targetTool.id] || []), item]
+        : [item],
+    }));
+    setSelectedIdsByToolId((prev) => ({
+      ...prev,
+      [targetTool.id]: isMultiFileToolId(targetTool.id)
+        ? [...(prev[targetTool.id] || []), item.id]
+        : [item.id],
+    }));
+    setActiveFileIdByToolId((prev) => ({ ...prev, [targetTool.id]: item.id }));
+    setApprovedOutputByToolId((prev) => ({ ...prev, [targetTool.id]: false }));
+    setResultByToolId((prev) => {
+      const copy = { ...prev };
+      delete copy[targetTool.id];
+      return copy;
+    });
+    setIndividualFilesByToolId((prev) => {
+      const copy = { ...prev };
+      delete copy[targetTool.id];
+      return copy;
+    });
+    if (
+      targetTool.id === 'pdf-27-html-to-pdf' ||
+      targetTool.id === 'pdf-29-markdown-to-pdf' ||
+      targetTool.id === 'pdf-30-text-to-pdf'
+    ) {
+      setParamsByToolId((prev) => ({
+        ...prev,
+        [targetTool.id]: {
+          ...(prev[targetTool.id] || buildDefaultParams(targetTool)),
+          inputMode: 'file',
+        },
+      }));
+    }
+    setFileMismatchHint(null);
+    setActiveSection(targetTool.studio === 'image' ? 'image' : 'pdf');
+    handleSelectTool(targetTool);
+    setViewMode('workbench');
+    setInToolViewTab('settings');
+    pushToast(`Loaded "${item.name}" into #${targetTool.number} ${targetTool.name}`, 'success');
+  };
+
+  const handleSendImportedToTool = async (
+    item: ImportedHistoryItem,
+    preferredTool?: StudioTool
+  ) => {
+    const fallbackTool =
+      item.kind === 'image'
+        ? preferredTool?.studio === 'image' || preferredTool?.id === 'pdf-26-image-to-pdf'
+          ? preferredTool
+          : IMAGE_TOOLS[0]
+        : preferredTool && preferredTool.studio === 'pdf' && preferredTool.id !== 'pdf-26-image-to-pdf'
+        ? preferredTool
+        : PDF_TOOLS.find((t) => t.id === item.sourceToolId) || PDF_TOOLS[1] || PDF_TOOLS[0];
+    if (!fallbackTool) return;
+    const cloned: WorkspaceFileItem = {
+      id: `recent-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: item.name,
+      kind: item.kind,
+      sizeBytes: item.sizeBytes,
+      rawBytes: item.bytes,
+      pdfBytes: item.bytes,
+      text: item.text,
+      pageCount: item.pageCount,
+      dimensions: item.dimensions,
+      imageDataUrl: item.imageDataUrl,
+      canRenderAsImg: Boolean(item.imageDataUrl),
+    };
+    await loadWorkspaceItemIntoTool(fallbackTool, cloned);
+  };
+
+  const handleSendCompletedToTool = async (item: CompletedOutputHistoryItem) => {
+    const isPdfOut = item.mimeType === 'application/pdf';
+    const isImgOut = item.mimeType.startsWith('image/');
+    if (!isPdfOut && !isImgOut) return;
+    const targetTool = isPdfOut
+      ? PDF_TOOLS.find((t) => t.id === 'pdf-46-compress') || PDF_TOOLS[0]
+      : IMAGE_TOOLS[0];
+    if (!targetTool) return;
+    let imgDataUrl = item.imageDataUrl;
+    if (isImgOut && !imgDataUrl) {
+      imgDataUrl = uint8ArrayToDataUrl(item.outputBytes, item.mimeType);
+    }
+    const extracted = isPdfOut ? await extractTextFromPdfBytes(item.outputBytes).catch(() => item.previewText || '') : undefined;
+    const cloned: WorkspaceFileItem = {
+      id: `out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: item.fileName,
+      kind: isPdfOut ? 'pdf' : 'image',
+      sizeBytes: item.sizeBytes,
+      rawBytes: item.outputBytes,
+      pdfBytes: item.outputBytes,
+      text: extracted,
+      pageCount: item.pageCount,
+      imageDataUrl: imgDataUrl,
+      canRenderAsImg: isImgOut && item.mimeType !== 'image/tiff',
+    };
+    await loadWorkspaceItemIntoTool(targetTool, cloned);
   };
 
   const activeStudioCategories =
@@ -5117,7 +5415,9 @@ function FileWorksWorkspace() {
       <nav
         aria-label="Mobile studio navigation dock"
         style={{ bottom: 'calc(0.625rem + var(--safe-bottom))' }}
-        className="md:hidden fixed inset-x-2.5 z-30 glass-panel border border-slate-200/75 dark:border-slate-800/80 rounded-full p-1.5 shadow-2xl"
+        className={`md:hidden fixed inset-x-2.5 z-30 glass-panel border border-slate-200/75 dark:border-slate-800/80 rounded-full p-1.5 shadow-2xl transition-all duration-200 ${
+          isMobileKeyboardOpen ? 'mobile-dock-autohide translate-y-24 opacity-0 pointer-events-none' : ''
+        }`}
       >
         <LiquidGlassDock
           tabs={studioDockTabs}
@@ -5268,6 +5568,7 @@ function FileWorksWorkspace() {
                   completedOutputs={completedOutputs}
                   logs={auditLogs}
                   onPreviewImported={handlePreviewImportedItem}
+                  onSendImportedToTool={(item) => void handleSendImportedToTool(item)}
                   onDownloadImported={(item) =>
                     triggerDownloadBytes(
                       item.name,
@@ -5279,6 +5580,7 @@ function FileWorksWorkspace() {
                     setImportedHistory((prev) => prev.filter((item) => item.id !== id))
                   }
                   onPreviewCompleted={handlePreviewCompletedItem}
+                  onSendCompletedToTool={(item) => void handleSendCompletedToTool(item)}
                   onDownloadCompleted={(item) =>
                     triggerDownloadBytes(item.fileName, item.mimeType, item.outputBytes)
                   }
@@ -5676,14 +5978,14 @@ function FileWorksWorkspace() {
                 >
                 {/* Streamlined 2-Tab View Switcher (Workspace & Preview | Output & Downloads) */}
                 <div
-                  className="workbench-step-pills order-0 mx-3 mt-2 md:mx-4 md:mt-2 md:col-span-2 shrink-0"
+                  className="workbench-step-pills order-0 mx-3 mt-2 md:mx-4 md:mt-2 md:col-span-2 shrink-0 min-w-0 max-w-full overflow-hidden"
                   data-testid="in-tool-view-tabs"
                 >
-                  <div className="flex items-center p-1 rounded-full glass-well border border-slate-200/70 dark:border-slate-800/80 gap-1 max-w-md">
+                  <div className="flex items-center p-1 rounded-full glass-well border border-slate-200/70 dark:border-slate-800/80 gap-1 w-full max-w-md min-w-0 overflow-hidden">
                     {(
                       [
-                        { id: 'settings' as const, label: '1. Workspace & Preview', icon: Sliders },
-                        { id: 'output' as const, label: '2. Output & Downloads', icon: Check },
+                        { id: 'settings' as const, shortLabel: '1. Setup', label: '1. Workspace & Preview', icon: Sliders },
+                        { id: 'output' as const, shortLabel: '2. Output', label: '2. Output & Downloads', icon: Check },
                       ] as const
                     ).map((vt) => {
                       const TabIcon = vt.icon;
@@ -5712,7 +6014,7 @@ function FileWorksWorkspace() {
                               handleSwitchStepTab('output');
                             }
                           }}
-                          className={`relative isolate flex-1 py-1.5 px-2.5 rounded-full text-xs flex items-center justify-center gap-1.5 transition-colors z-10 whitespace-nowrap ${
+                          className={`relative isolate min-w-0 flex-1 py-1.5 px-2 sm:px-2.5 rounded-full text-[11px] sm:text-xs flex items-center justify-center gap-1 sm:gap-1.5 transition-colors z-10 overflow-hidden ${
                             isOutputLocked
                               ? 'opacity-45 cursor-not-allowed text-slate-400 dark:text-slate-500 font-medium'
                               : isTabActive
@@ -5730,7 +6032,8 @@ function FileWorksWorkspace() {
                             />
                           )}
                           <TabIcon className="w-3.5 h-3.5 icon-spring shrink-0" />
-                          <span>{vt.label}</span>
+                          <span className="sm:hidden truncate">{vt.shortLabel}</span>
+                          <span className="hidden sm:inline truncate">{vt.label}</span>
                           {isOutputLocked && <Lock className="w-3 h-3 opacity-70 shrink-0" />}
                         </button>
                       );
@@ -5789,46 +6092,49 @@ function FileWorksWorkspace() {
                       </button>
                     </div>
                   </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800/80">
-                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 min-w-0">
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-full">
                       .{activeTool.outputExt.toUpperCase()} ·{' '}
                       {formatExecutionBadge(activeTool.executionMode, pwaInstall.isApk)}
                     </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center justify-end gap-1 min-w-0 max-w-full">
                       <button
                         type="button"
                         onClick={() => setIsMobileInspectorSheetOpen(true)}
                         data-testid="mobile-open-inspector-sheet"
-                        className="px-2.5 py-1 text-xs font-semibold glass-well rounded-xl hover:bg-white dark:hover:bg-slate-800 text-blue-600 dark:text-blue-400 flex items-center gap-1 tactile-press"
+                        className="px-2 py-1 text-[11px] font-semibold glass-well rounded-xl hover:bg-white dark:hover:bg-slate-800 text-blue-600 dark:text-blue-400 flex items-center gap-1 whitespace-nowrap tactile-press"
                       >
-                        <SlidersHorizontal className="w-3 h-3" />
+                        <SlidersHorizontal className="w-3 h-3 shrink-0" />
                         <span>Params</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setIsScratchpadOpen(true)}
                         aria-label="Open Studio Scratchpad"
-                        className="px-2 py-1 text-xs font-medium glass-well rounded-xl hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center gap-1 tactile-press"
+                        title="Notes"
+                        className="p-1.5 text-[11px] font-medium glass-well rounded-xl hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center tactile-press"
                       >
-                        <NotebookPen className="w-3 h-3 text-blue-500" />
+                        <NotebookPen className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                       </button>
                       <button
                         type="button"
                         onClick={() => setIsSmartDropOpen(true)}
-                        className="px-2.5 py-1 text-xs font-medium glass-well rounded-xl hover:bg-white dark:hover:bg-slate-800 text-indigo-500 flex items-center gap-1 tactile-press"
+                        aria-label="Smart Drop Auto-Detect"
+                        title="Auto-Detect File Tool"
+                        className="px-2 py-1 text-[11px] font-medium glass-well rounded-xl hover:bg-white dark:hover:bg-slate-800 text-indigo-500 flex items-center gap-1 whitespace-nowrap tactile-press"
                       >
-                        <Zap className="w-3 h-3" />
+                        <Zap className="w-3 h-3 shrink-0" />
                         <span>Detect</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setIsMobileToolDrawerOpen(true)}
-                        className={`px-3 py-1 text-xs font-semibold text-white rounded-xl flex items-center gap-1.5 tactile-press group ${
+                        className={`px-2.5 py-1 text-[11px] font-semibold text-white rounded-xl flex items-center gap-1 whitespace-nowrap tactile-press group ${
                           activeSection === 'pdf' ? 'btn-accent-blue' : 'btn-accent-indigo'
                         }`}
                       >
-                        <Menu className="w-3.5 h-3.5 icon-spring" />
-                        <span>Browse ({activeStudioTools.length})</span>
+                        <Menu className="w-3 h-3 icon-spring shrink-0" />
+                        <span>Tools ({activeStudioTools.length})</span>
                       </button>
                     </div>
                   </div>
@@ -6095,6 +6401,82 @@ function FileWorksWorkspace() {
                       </div>
                     </div>
 
+                    {/* Smart File Type Mismatch Hint + 1-Tap Switch */}
+                    {fileMismatchHint && fileMismatchHint.sourceToolId === activeTool.id && (
+                      <div
+                        role="status"
+                        data-testid="file-mismatch-banner"
+                        className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-500/35 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                          <span className="font-medium text-amber-900 dark:text-amber-200 break-words">
+                            {fileMismatchHint.message}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const target = [...PDF_TOOLS, ...IMAGE_TOOLS].find(
+                                (t) => t.id === fileMismatchHint.targetToolId
+                              );
+                              if (target) {
+                                void loadWorkspaceItemIntoTool(target, fileMismatchHint.loadedItem);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-full btn-accent-blue text-white text-[11px] font-semibold whitespace-nowrap tactile-press"
+                          >
+                            {fileMismatchHint.targetLabel}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setFileMismatchHint(null)}
+                            aria-label="Dismiss mismatch hint"
+                            className="p-1 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 rounded-lg"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Quick Recent Upload Chips when dropzone is empty */}
+                    {toolFiles.length === 0 &&
+                      !isDirectPdfTool &&
+                      !isStandaloneImgTool &&
+                      (() => {
+                        const compatRecents = importedHistory
+                          .filter((it) =>
+                            activeSection === 'image'
+                              ? it.kind === 'image'
+                              : activeTool.id === 'pdf-26-image-to-pdf'
+                              ? it.kind === 'image'
+                              : it.kind === 'pdf'
+                          )
+                          .slice(0, 3);
+                        if (compatRecents.length === 0) return null;
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                            <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              Use Recent:
+                            </span>
+                            {compatRecents.map((rec) => (
+                              <button
+                                key={rec.id}
+                                type="button"
+                                onClick={() => void handleSendImportedToTool(rec, activeTool)}
+                                className="px-2.5 py-0.5 rounded-full glass-well hover:border-blue-500 text-slate-700 dark:text-slate-200 font-mono truncate max-w-[175px] tactile-press"
+                                title={`Load ${rec.name}`}
+                              >
+                                {rec.name}
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
+
                     {/* Section 4 Upgrade 3: Smart File Inspector Card (Format, Size, Dimensions & Before/After Delta) */}
                     {(toolActiveFile || stagePdfResult || stageImageResult) && (
                       <SmartFileInspectorCard
@@ -6347,12 +6729,12 @@ function FileWorksWorkspace() {
                   </div>
                 </div>
 
-                {/* Right Pane (Tablet & Desktop Col 2 Row 2-3, Mobile Order 3): Contextual Parameter Inspector */}
+                {/* Right Pane (Tablet & Desktop Col 2 Row 2-3, Mobile Order 2 directly below Upload): Contextual Parameter Inspector */}
                 <aside
                   aria-label="Tool parameter inspector"
                   className={`${
                     inToolViewTab !== 'settings' ? 'hidden md:flex' : 'flex'
-                  } workbench-split-pane workbench-split-inspector order-3 md:order-none md:col-start-2 md:row-start-2 md:row-span-2 mx-3 mb-3 md:my-2.5 md:mr-3 md:ml-0 md:min-h-0 md:overflow-hidden rounded-2xl glass-panel border p-3.5 sm:p-4 pb-20 md:pb-4 flex-col gap-4 min-w-0 shrink-0 ${
+                  } workbench-split-pane workbench-split-inspector order-2 md:order-none md:col-start-2 md:row-start-2 md:row-span-2 mx-3 mb-3 md:my-2.5 md:mr-3 md:ml-0 md:min-h-0 md:overflow-hidden rounded-2xl glass-panel border p-3.5 sm:p-4 pb-[calc(92px+var(--safe-bottom))] md:pb-4 flex-col gap-4 min-w-0 shrink-0 ${
                     inToolViewTab === 'settings'
                       ? activeSection === 'pdf'
                         ? 'md:ring-1 md:ring-blue-500/30'
@@ -7091,6 +7473,27 @@ function FileWorksWorkspace() {
                         );
                       })}
 
+                      {(activeTool.id === 'pdf-27-html-to-pdf' ||
+                        activeTool.id === 'pdf-29-markdown-to-pdf' ||
+                        activeTool.id === 'pdf-30-text-to-pdf') &&
+                        toolActiveFile &&
+                        String(toolParams.inputMode || 'paste') === 'file' && (
+                          <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between gap-2 text-xs">
+                            <span className="text-emerald-800 dark:text-emerald-200 font-medium truncate">
+                              Ready to convert entire uploaded file:{' '}
+                              <strong className="font-mono">{toolActiveFile.name}</strong> (
+                              {(toolActiveFile.sizeBytes / 1024).toFixed(1)} KB)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateActiveToolParam('inputMode', 'paste')}
+                              className="px-2 py-0.5 text-[11px] font-semibold glass-well rounded-lg shrink-0"
+                            >
+                              Paste Code
+                            </button>
+                          </div>
+                        )}
+
                       {/* Extra Catalog Browser for #30 File Encryption (104 Cipher Profiles) */}
                       {activeTool.id === 'img-30-encryption' && (
                         <div className="pt-2">
@@ -7170,19 +7573,20 @@ function FileWorksWorkspace() {
                   </div>
                 </aside>
 
-                {/* Bottom Center Block (Tablet & Desktop Col 1 Row 3, Mobile Order 2): Preview Stage & Output Banner */}
+                {/* Bottom Center Block (Tablet & Desktop Col 1 Row 3, Mobile Order 3): Preview Stage & Output Banner */}
                 <div
                   onScroll={handlePaneScroll}
                   className={`${
-                    inToolViewTab === 'settings' && !LIVE_VISUAL_TOOL_IDS.has(activeTool.id) && !toolActiveFile
-                      ? 'hidden md:block'
-                      : ''
-                  } workbench-split-pane workbench-split-preview order-2 md:order-none md:col-start-1 md:row-start-3 md:h-full md:independent-scroll px-3 sm:px-4 pb-6 md:pb-3 pt-1 sm:pt-2 space-y-3 min-w-0`}
+                    inToolViewTab === 'settings' && !LIVE_VISUAL_TOOL_IDS.has(activeTool.id)
+                      ? 'hidden md:flex'
+                      : 'flex'
+                  } flex-col gap-3 workbench-split-pane workbench-split-preview order-3 md:order-none md:col-start-1 md:row-start-3 md:h-full md:independent-scroll px-3 sm:px-4 pb-[calc(92px+var(--safe-bottom))] md:pb-3 pt-1 sm:pt-2 min-w-0`}
                 >
                   {!(
                     inToolViewTab === 'output' &&
                     isApprovedOutput &&
-                    ((activeSection === 'pdf' && toolPdfResult && toolPdfResult.mimeType !== 'application/pdf') ||
+                    ((MULTI_OUTPUT_TOOL_IDS.has(activeTool.id) && toolIndividualFiles.length > 0) ||
+                      (activeSection === 'pdf' && toolPdfResult && toolPdfResult.mimeType !== 'application/pdf') ||
                       (activeSection === 'image' && toolImageResult && !toolImageResult.mimeType.startsWith('image/')))
                   ) && (
                   <motion.div
@@ -7190,7 +7594,7 @@ function FileWorksWorkspace() {
                     initial={{ opacity: 0, x: tabSlideDir * 14 }}
                     animate={{ opacity: 1, x: 0 }}
                     transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                    className={`min-h-[250px] sm:min-h-[280px] bg-checkerboard glass-card glass-specular rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between relative overflow-hidden transition-shadow ${
+                    className={`${inToolViewTab === 'output' ? 'order-2' : 'order-1'} min-h-[250px] sm:min-h-[280px] bg-checkerboard glass-card glass-specular rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between relative overflow-hidden transition-shadow ${
                       inToolViewTab === 'output'
                         ? activeSection === 'pdf'
                           ? 'md:ring-1 md:ring-blue-500/30'
@@ -7327,7 +7731,24 @@ function FileWorksWorkspace() {
                               </div>
                             </div>
 
-                            {activePdfBytes ? (
+                            {activePdfBytes &&
+                            inToolViewTab === 'settings' &&
+                            !LIVE_VISUAL_TOOL_IDS.has(activeTool.id) &&
+                            toolActiveFile ? (
+                              <div className="flex-1 flex flex-col items-center justify-center text-center p-5 bg-studio-dots border border-dashed border-slate-300/80 dark:border-slate-700/80 rounded-2xl space-y-2.5">
+                                <AnimatedCircularIcon icon={FileText} tone="blue" size="md" />
+                                <div className="space-y-1 max-w-md">
+                                  <h3 className="text-sm font-bold text-slate-900 dark:text-white font-display">
+                                    Ready to Process — {toolActiveFile.name}
+                                  </h3>
+                                  <p className="text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+                                    {toolActiveFile.pageCount || 1} page(s) ·{' '}
+                                    {(toolActiveFile.sizeBytes / 1024).toFixed(1)} KB · Configure{' '}
+                                    {activeTool.name} settings on the right, then click Run.
+                                  </p>
+                                </div>
+                              </div>
+                            ) : activePdfBytes ? (
                               <PdfjsCanvasViewer
                                 pdfBytes={activePdfBytes}
                                 fileName={activePdfName}
@@ -7802,6 +8223,22 @@ function FileWorksWorkspace() {
                               </p>
                             </div>
                           )
+                        ) : toolActiveFile &&
+                          inToolViewTab === 'settings' &&
+                          !LIVE_VISUAL_TOOL_IDS.has(activeTool.id) ? (
+                          <div className="flex-1 flex flex-col items-center justify-center text-center p-5 bg-studio-dots border border-dashed border-slate-300/80 dark:border-slate-700/80 rounded-2xl space-y-2.5 w-full">
+                            <AnimatedCircularIcon icon={ImageIcon} tone="indigo" size="md" />
+                            <div className="space-y-1 max-w-md">
+                              <h3 className="text-sm font-bold text-slate-900 dark:text-white font-display">
+                                Ready to Process — {toolActiveFile.name}
+                              </h3>
+                              <p className="text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+                                {toolActiveFile.dimensions || 'Image'} ·{' '}
+                                {(toolActiveFile.sizeBytes / 1024).toFixed(1)} KB · Configure{' '}
+                                {activeTool.name} settings on the right, then click Run.
+                              </p>
+                            </div>
+                          </div>
                         ) : toolActiveFile ? (
                           toolActiveFile.canRenderAsImg && toolActiveFile.imageDataUrl ? (
                             <div className="relative my-auto max-w-full overflow-auto rounded-xl border border-slate-300 dark:border-slate-700 shadow-lg bg-slate-900">
@@ -8031,7 +8468,7 @@ function FileWorksWorkspace() {
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       transition={{ type: 'spring', stiffness: 360, damping: 28 }}
                       data-testid="output-result-banner"
-                      className="p-4 sm:p-5 glass-card glass-specular bento-card-wash bento-wash-emerald border-emerald-500/35 rounded-2xl space-y-3.5"
+                      className="order-1 p-4 sm:p-5 glass-card glass-specular bento-card-wash bento-wash-emerald border-emerald-500/35 rounded-2xl space-y-3.5"
                     >
                       {isGuest && (
                         <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -8086,16 +8523,16 @@ function FileWorksWorkspace() {
                               )}
                             </div>
                           </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[420px] overflow-y-auto pr-1">
                             {toolIndividualFiles.map((itemFile, fIdx) => {
                               const isImg = itemFile.mimeType.startsWith('image/');
                               const isPdf = itemFile.mimeType === 'application/pdf';
                               return (
                                 <div
                                   key={`${itemFile.fileName}-${fIdx}`}
-                                  className="p-2 rounded-xl glass-card flex items-center justify-between gap-2 border border-slate-200/70 dark:border-slate-700/70"
+                                  className="p-2.5 rounded-xl glass-card flex items-center justify-between gap-2 border border-slate-200/70 dark:border-slate-700/70"
                                 >
-                                  <div className="flex items-center gap-2 min-w-0">
+                                  <div className="flex items-center gap-2.5 min-w-0">
                                     {isImg && itemFile.previewUrl ? (
                                       <img
                                         src={itemFile.previewUrl}
@@ -8103,11 +8540,19 @@ function FileWorksWorkspace() {
                                         onContextMenu={(e) => {
                                           if (isGuest) e.preventDefault();
                                         }}
-                                        className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                        className="w-11 h-11 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                      />
+                                    ) : isPdf ? (
+                                      <PdfPageCardThumbnail
+                                        pdfBytes={itemFile.bytes}
+                                        pageNumber={1}
+                                        widthPx={120}
+                                        alt={itemFile.fileName}
+                                        className="w-11 h-14 rounded-lg border border-slate-200 dark:border-slate-700 shrink-0 bg-white overflow-hidden"
                                       />
                                     ) : (
-                                      <span className="w-9 h-9 rounded-lg bg-blue-500/12 border border-blue-500/20 text-[10px] font-mono font-bold text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
-                                        {isPdf ? 'PDF' : 'FILE'}
+                                      <span className="w-10 h-10 rounded-lg bg-blue-500/12 border border-blue-500/20 text-[10px] font-mono font-bold text-blue-600 dark:text-blue-300 flex items-center justify-center shrink-0">
+                                        FILE
                                       </span>
                                     )}
                                     <div className="min-w-0">
@@ -8373,6 +8818,38 @@ function FileWorksWorkspace() {
                           </button>
                         </div>
                       </div>
+
+                      {/* Scanned / Image-Only PDF Alert with 1-Tap #47 OCR Switch */}
+                      {activeSection === 'pdf' &&
+                        toolPdfResult?.looksLikeScannedPdf &&
+                        activeTool.id !== 'pdf-47-ocr' && (
+                          <div
+                            role="status"
+                            data-testid="scanned-pdf-ocr-banner"
+                            className="p-3 rounded-xl bg-amber-500/12 border border-amber-500/35 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <span className="text-amber-900 dark:text-amber-200 font-medium">
+                              This PDF looks scanned / image-only (little selectable text detected). Run OCR to extract searchable text?
+                            </span>
+                            {toolActiveFile && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const ocrTool = PDF_TOOLS.find((t) => t.id === 'pdf-47-ocr');
+                                  if (ocrTool) {
+                                    void loadWorkspaceItemIntoTool(ocrTool, {
+                                      ...toolActiveFile,
+                                      id: `ocr-${Date.now()}`,
+                                    });
+                                  }
+                                }}
+                                className="px-3 py-1 rounded-full btn-accent-blue text-white text-[11px] font-semibold whitespace-nowrap shrink-0 tactile-press"
+                              >
+                                Open in #47 OCR
+                              </button>
+                            )}
+                          </div>
+                        )}
 
                       {/* Batch ZIP File Inspector Table with Individual Entry Preview & Download */}
                       {toolZipEntries.length > 0 && (
@@ -9241,6 +9718,25 @@ function FileWorksWorkspace() {
                     );
                   })
                 )}
+                {(activeTool.id === 'pdf-27-html-to-pdf' ||
+                  activeTool.id === 'pdf-29-markdown-to-pdf' ||
+                  activeTool.id === 'pdf-30-text-to-pdf') &&
+                  toolActiveFile &&
+                  String(toolParams.inputMode || 'paste') === 'file' && (
+                    <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-emerald-800 dark:text-emerald-200 font-medium truncate">
+                        Converting uploaded file:{' '}
+                        <strong className="font-mono">{toolActiveFile.name}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateActiveToolParam('inputMode', 'paste')}
+                        className="px-2 py-0.5 text-[11px] font-semibold glass-well rounded-lg shrink-0"
+                      >
+                        Paste Code
+                      </button>
+                    </div>
+                  )}
               </div>
               <div
                 style={{ paddingBottom: 'calc(1rem + var(--safe-bottom))' }}

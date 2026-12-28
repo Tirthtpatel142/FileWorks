@@ -356,7 +356,78 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   return bytes;
 }
 
-function uint8ArrayToDataUrl(bytes: Uint8Array, mime = 'image/png'): string {
+export interface ResolvedImageEncoding {
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  ext: 'jpg' | 'png' | 'webp';
+  quality?: number;
+}
+
+export function resolveOutputEncoding(
+  sourceName: string,
+  sourceDataUrl: string,
+  params: Record<string, any> = {},
+  requiresAlpha = false
+): ResolvedImageEncoding {
+  const rawChoice = String(params.outputFormat || 'auto').toLowerCase().trim();
+  if (rawChoice === 'jpg' || rawChoice === 'jpeg') {
+    return { mimeType: 'image/jpeg', ext: 'jpg', quality: 0.92 };
+  }
+  if (rawChoice === 'webp') {
+    return { mimeType: 'image/webp', ext: 'webp', quality: 0.9 };
+  }
+  if (rawChoice === 'png') {
+    return { mimeType: 'image/png', ext: 'png' };
+  }
+
+  // 'auto': preserve transparency when tool requires alpha, otherwise keep source format
+  if (requiresAlpha) {
+    return { mimeType: 'image/png', ext: 'png' };
+  }
+  const lowerName = String(sourceName || '').toLowerCase();
+  const lowerUrl = String(sourceDataUrl || '').slice(0, 64).toLowerCase();
+  if (/\.(jpe?g)$/i.test(lowerName) || lowerUrl.startsWith('data:image/jpeg') || lowerUrl.startsWith('data:image/jpg')) {
+    return { mimeType: 'image/jpeg', ext: 'jpg', quality: 0.92 };
+  }
+  if (/\.webp$/i.test(lowerName) || lowerUrl.startsWith('data:image/webp')) {
+    return { mimeType: 'image/webp', ext: 'webp', quality: 0.9 };
+  }
+  return { mimeType: 'image/png', ext: 'png' };
+}
+
+function encodeCanvasWithFormat(
+  canvas: HTMLCanvasElement,
+  encoding: ResolvedImageEncoding
+): { dataUrl: string; bytes: Uint8Array; mimeType: string; ext: 'jpg' | 'png' | 'webp' } {
+  if (encoding.mimeType === 'image/jpeg') {
+    const matte = document.createElement('canvas');
+    matte.width = canvas.width;
+    matte.height = canvas.height;
+    const mCtx = matte.getContext('2d')!;
+    mCtx.fillStyle = '#FFFFFF';
+    mCtx.fillRect(0, 0, matte.width, matte.height);
+    mCtx.drawImage(canvas, 0, 0);
+    const dataUrl = matte.toDataURL('image/jpeg', encoding.quality ?? 0.92);
+    return { dataUrl, bytes: dataUrlToUint8Array(dataUrl), mimeType: 'image/jpeg', ext: 'jpg' };
+  }
+  if (encoding.mimeType === 'image/webp') {
+    const dataUrl = canvas.toDataURL('image/webp', encoding.quality ?? 0.9);
+    if (dataUrl.startsWith('data:image/webp')) {
+      return { dataUrl, bytes: dataUrlToUint8Array(dataUrl), mimeType: 'image/webp', ext: 'webp' };
+    }
+  }
+  const dataUrl = canvas.toDataURL('image/png');
+  return { dataUrl, bytes: dataUrlToUint8Array(dataUrl), mimeType: 'image/png', ext: 'png' };
+}
+
+export function getMobileWorkerMaxEdge(): number {
+  if (typeof window === 'undefined') return 4096;
+  const isNarrowOrTouch =
+    window.innerWidth < 900 ||
+    ('ontouchstart' in window && (navigator.maxTouchPoints || 0) > 0);
+  return isNarrowOrTouch ? 2400 : 4096;
+}
+
+export function uint8ArrayToDataUrl(bytes: Uint8Array, mime = 'image/png'): string {
   const chunkSize = 0x8000;
   let bin = '';
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -981,28 +1052,51 @@ export async function executeImageStudioTool(
   ]);
 
   if (workerTools.has(toolId)) {
+    const maxEdge = getMobileWorkerMaxEdge();
+    const scaleDown = Math.min(1, maxEdge / Math.max(1, srcW, srcH));
+    let workW = srcW;
+    let workH = srcH;
+    let workData = srcImageData.data;
+    if (scaleDown < 1) {
+      workW = Math.max(1, Math.round(srcW * scaleDown));
+      workH = Math.max(1, Math.round(srcH * scaleDown));
+      const workCanvas = document.createElement('canvas');
+      workCanvas.width = workW;
+      workCanvas.height = workH;
+      const wCtx = workCanvas.getContext('2d')!;
+      wCtx.imageSmoothingEnabled = true;
+      wCtx.imageSmoothingQuality = 'high';
+      wCtx.drawImage(srcCanvas, 0, 0, workW, workH);
+      workData = wCtx.getImageData(0, 0, workW, workH).data;
+    }
     const processedRgba = await runPixelShaderInWorker(
-      srcImageData.data,
-      srcW,
-      srcH,
+      workData,
+      workW,
+      workH,
       toolId,
       params,
       onProgress
     );
     const outCanvas = document.createElement('canvas');
-    outCanvas.width = srcW;
-    outCanvas.height = srcH;
+    outCanvas.width = workW;
+    outCanvas.height = workH;
     const outCtx = outCanvas.getContext('2d')!;
-    outCtx.putImageData(new ImageData(processedRgba as any, srcW, srcH), 0, 0);
-    const outUrl = outCanvas.toDataURL('image/png');
+    outCtx.putImageData(new ImageData(processedRgba as any, workW, workH), 0, 0);
+    const requiresAlpha =
+      toolId === 'img-21-manual-bg-eraser' ||
+      (toolId === 'img-20-ai-bg-remove' && String(params.replacementBg || 'transparent') === 'transparent');
+    const enc = encodeCanvasWithFormat(
+      outCanvas,
+      resolveOutputEncoding(sourceName, sourceDataUrl, params, requiresAlpha)
+    );
     return {
-      outputDataUrl: outUrl,
-      outputBytes: dataUrlToUint8Array(outUrl),
-      mimeType: 'image/png',
-      fileName: `${baseName}_${toolId.replace('img-', '')}.png`,
-      width: srcW,
-      height: srcH,
-      summary: `Processed ${srcW}×${srcH} buffer via ${toolId}.`,
+      outputDataUrl: enc.dataUrl,
+      outputBytes: enc.bytes,
+      mimeType: enc.mimeType,
+      fileName: `${baseName}_${toolId.replace('img-', '')}.${enc.ext}`,
+      width: workW,
+      height: workH,
+      summary: `Processed ${workW}×${workH} buffer via ${toolId}.`,
     };
   }
 
@@ -1040,13 +1134,13 @@ export async function executeImageStudioTool(
       ctx.putImageData(upData, 0, 0);
     }
 
-    const url = c.toDataURL('image/png');
+    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
     if (onProgress) onProgress(100);
     return {
-      outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
-      mimeType: 'image/png',
-      fileName: `${baseName}_${targetW}x${targetH}.png`,
+      outputDataUrl: enc.dataUrl,
+      outputBytes: enc.bytes,
+      mimeType: enc.mimeType,
+      fileName: `${baseName}_${targetW}x${targetH}.${enc.ext}`,
       width: targetW,
       height: targetH,
       summary:
@@ -1082,22 +1176,21 @@ export async function executeImageStudioTool(
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(loaded, 0, 0, targetW, targetH);
-      const pngUrl = c.toDataURL('image/png');
-      const pngBytes = dataUrlToUint8Array(pngUrl);
+      const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(item.name, item.dataUrl, params, false));
       if (idx === 0) {
-        firstOutUrl = pngUrl;
+        firstOutUrl = enc.dataUrl;
         firstW = targetW;
         firstH = targetH;
       }
       const itemBase = item.name.replace(/\.[^.]+$/, '') || `image_${idx + 1}`;
-      const fileName = `${itemBase}_${targetW}x${targetH}.png`;
-      zip.file(fileName, pngBytes);
+      const fileName = `${itemBase}_${targetW}x${targetH}.${enc.ext}`;
+      zip.file(fileName, enc.bytes);
       individualFiles.push({
         fileName,
-        mimeType: 'image/png',
-        bytes: pngBytes,
-        previewUrl: pngUrl,
-        sizeBytes: pngBytes.byteLength,
+        mimeType: enc.mimeType,
+        bytes: enc.bytes,
+        previewUrl: enc.dataUrl,
+        sizeBytes: enc.bytes.byteLength,
       });
       if (onProgress) onProgress(Math.round(((idx + 1) / allInputs.length) * 95));
     }
@@ -1144,22 +1237,21 @@ export async function executeImageStudioTool(
       c.width = cropW;
       c.height = cropH;
       c.getContext('2d')!.drawImage(loaded, sx, sy, cropW, cropH, 0, 0, cropW, cropH);
-      const pngUrl = c.toDataURL('image/png');
-      const pngBytes = dataUrlToUint8Array(pngUrl);
+      const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(item.name, item.dataUrl, params, false));
       if (idx === 0) {
-        firstOutUrl = pngUrl;
+        firstOutUrl = enc.dataUrl;
         firstW = cropW;
         firstH = cropH;
       }
       const itemBase = item.name.replace(/\.[^.]+$/, '') || `image_${idx + 1}`;
-      const fileName = `${itemBase}_cropped_${cropW}x${cropH}.png`;
-      zip.file(fileName, pngBytes);
+      const fileName = `${itemBase}_cropped_${cropW}x${cropH}.${enc.ext}`;
+      zip.file(fileName, enc.bytes);
       individualFiles.push({
         fileName,
-        mimeType: 'image/png',
-        bytes: pngBytes,
-        previewUrl: pngUrl,
-        sizeBytes: pngBytes.byteLength,
+        mimeType: enc.mimeType,
+        bytes: enc.bytes,
+        previewUrl: enc.dataUrl,
+        sizeBytes: enc.bytes.byteLength,
       });
       if (onProgress) onProgress(Math.round(((idx + 1) / allInputs.length) * 95));
     }
@@ -1274,16 +1366,15 @@ export async function executeImageStudioTool(
         tc.height = tileH;
         const tCtx = tc.getContext('2d')!;
         tCtx.drawImage(img, col * tileW, r * tileH, tileW, tileH, 0, 0, tileW, tileH);
-        const tileUrl = tc.toDataURL('image/png');
-        const tileBytes = dataUrlToUint8Array(tileUrl);
-        const fileName = `${baseName}_slice_r${r + 1}_c${col + 1}.png`;
-        zip.file(fileName, tileBytes);
+        const enc = encodeCanvasWithFormat(tc, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
+        const fileName = `${baseName}_slice_r${r + 1}_c${col + 1}.${enc.ext}`;
+        zip.file(fileName, enc.bytes);
         individualFiles.push({
           fileName,
-          mimeType: 'image/png',
-          bytes: tileBytes,
-          previewUrl: tileUrl,
-          sizeBytes: tileBytes.byteLength,
+          mimeType: enc.mimeType,
+          bytes: enc.bytes,
+          previewUrl: enc.dataUrl,
+          sizeBytes: enc.bytes.byteLength,
         });
       }
     }
@@ -1319,13 +1410,13 @@ export async function executeImageStudioTool(
     c.width = cropW;
     c.height = cropH;
     c.getContext('2d')!.drawImage(img, sx, sy, cropW, cropH, 0, 0, cropW, cropH);
-    const url = c.toDataURL('image/png');
+    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
     if (onProgress) onProgress(100);
     return {
-      outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
-      mimeType: 'image/png',
-      fileName: `${baseName}_cropped_${cropW}x${cropH}.png`,
+      outputDataUrl: enc.dataUrl,
+      outputBytes: enc.bytes,
+      mimeType: enc.mimeType,
+      fileName: `${baseName}_cropped_${cropW}x${cropH}.${enc.ext}`,
       width: cropW,
       height: cropH,
       summary: `Cropped to ${cropW}×${cropH} px (${ratioStr === 'custom' ? `${params.customWidth}×${params.customHeight}` : ratioStr}).`,
@@ -1350,13 +1441,13 @@ export async function executeImageStudioTool(
     ctx.rotate(rad);
     ctx.scale(params.flipH ? -1 : 1, params.flipV ? -1 : 1);
     ctx.drawImage(img, -srcW / 2, -srcH / 2);
-    const url = c.toDataURL('image/png');
+    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, Math.abs(deg % 90) > 0.01));
     if (onProgress) onProgress(100);
     return {
-      outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
-      mimeType: 'image/png',
-      fileName: `${baseName}_rotated_${deg}deg.png`,
+      outputDataUrl: enc.dataUrl,
+      outputBytes: enc.bytes,
+      mimeType: enc.mimeType,
+      fileName: `${baseName}_rotated_${deg}deg.${enc.ext}`,
       width: outW,
       height: outH,
       summary: `Transformed image (${deg}°, FlipH: ${Boolean(params.flipH)}, FlipV: ${Boolean(params.flipV)}, Output: ${outW}×${outH} px).`,
@@ -1384,13 +1475,13 @@ export async function executeImageStudioTool(
       ctx.lineWidth = borderW;
       ctx.stroke();
     }
-    const url = c.toDataURL('image/png');
+    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, true));
     if (onProgress) onProgress(100);
     return {
-      outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
-      mimeType: 'image/png',
-      fileName: `${baseName}_rounded_${r}px.png`,
+      outputDataUrl: enc.dataUrl,
+      outputBytes: enc.bytes,
+      mimeType: enc.mimeType,
+      fileName: `${baseName}_rounded_${r}px.${enc.ext}`,
       width: srcW,
       height: srcH,
       summary: `Clipped all 4 corners with ${r}px radius${borderW > 0 ? ` and ${borderW}px stroke` : ''}.`,
@@ -1770,13 +1861,13 @@ export async function executeImageStudioTool(
       ctx.fillText(label, 38, srcH - 38);
     }
     ctx.restore();
-    const url = c.toDataURL('image/png');
+    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
     if (onProgress) onProgress(100);
     return {
-      outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
-      mimeType: 'image/png',
-      fileName: `${baseName}_watermarked.png`,
+      outputDataUrl: enc.dataUrl,
+      outputBytes: enc.bytes,
+      mimeType: enc.mimeType,
+      fileName: `${baseName}_watermarked.${enc.ext}`,
       width: srcW,
       height: srcH,
       summary: `Stamped ${tiled ? 'tiled anti-theft diagonal grid' : 'corner'} watermark "${label}" onto ${srcW}×${srcH} image.`,
@@ -2324,13 +2415,13 @@ export async function executeImageStudioTool(
       ctx.roundRect(pad + (frameW - barW) / 2, pad + frameH - Math.max(10, bezel * 0.6), barW, 4, 2);
       ctx.fill();
 
-      const url = c.toDataURL('image/png');
+      const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
       if (onProgress) onProgress(100);
       return {
-        outputDataUrl: url,
-        outputBytes: dataUrlToUint8Array(url),
-        mimeType: 'image/png',
-        fileName: `${baseName}_phone_frame.png`,
+        outputDataUrl: enc.dataUrl,
+        outputBytes: enc.bytes,
+        mimeType: enc.mimeType,
+        fileName: `${baseName}_phone_frame.${enc.ext}`,
         width: c.width,
         height: c.height,
         summary: `Framed screenshot inside smartphone bezel (${c.width}×${c.height} px).`,
@@ -2365,13 +2456,13 @@ export async function executeImageStudioTool(
       ctx.drawImage(img, pad, pad);
       ctx.restore();
 
-      const url = c.toDataURL('image/png');
+      const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
       if (onProgress) onProgress(100);
       return {
-        outputDataUrl: url,
-        outputBytes: dataUrlToUint8Array(url),
-        mimeType: 'image/png',
-        fileName: `${baseName}_floating_card.png`,
+        outputDataUrl: enc.dataUrl,
+        outputBytes: enc.bytes,
+        mimeType: enc.mimeType,
+        fileName: `${baseName}_floating_card.${enc.ext}`,
         width: c.width,
         height: c.height,
         summary: `Framed screenshot inside floating shadow card (${c.width}×${c.height} px).`,
@@ -2419,13 +2510,13 @@ export async function executeImageStudioTool(
     ctx.drawImage(img, pad, pad + 36);
     ctx.restore();
 
-    const url = c.toDataURL('image/png');
+    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
     if (onProgress) onProgress(100);
     return {
-      outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
-      mimeType: 'image/png',
-      fileName: `${baseName}_framed.png`,
+      outputDataUrl: enc.dataUrl,
+      outputBytes: enc.bytes,
+      mimeType: enc.mimeType,
+      fileName: `${baseName}_framed.${enc.ext}`,
       width: c.width,
       height: c.height,
       summary: `Framed screenshot inside Studio browser bezel (${c.width}×${c.height} px).`,
@@ -2527,13 +2618,13 @@ export async function executeImageStudioTool(
     idCtx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, spec.w, spec.h);
 
     if (outputLayout === 'single') {
-      const url = idCanvas.toDataURL('image/png');
+      const enc = encodeCanvasWithFormat(idCanvas, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
       if (onProgress) onProgress(100);
       return {
-        outputDataUrl: url,
-        outputBytes: dataUrlToUint8Array(url),
-        mimeType: 'image/png',
-        fileName: `${baseName}_passport_${idStandard}.png`,
+        outputDataUrl: enc.dataUrl,
+        outputBytes: enc.bytes,
+        mimeType: enc.mimeType,
+        fileName: `${baseName}_passport_${idStandard}.${enc.ext}`,
         width: spec.w,
         height: spec.h,
         summary: `Cropped portrait to official ${spec.label} biometric specification.`,
@@ -2579,13 +2670,13 @@ export async function executeImageStudioTool(
     sCtx.font = 'bold 20px monospace';
     sCtx.fillText(`FILEWORKS BIOMETRIC SHEET · ${spec.label.toUpperCase()} · ${photoCount} PRINTS ON 4×6" (300 DPI)`, 40, sheetH - 22);
 
-    const url = sheetCanvas.toDataURL('image/png');
+    const enc = encodeCanvasWithFormat(sheetCanvas, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
     if (onProgress) onProgress(100);
     return {
-      outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
-      mimeType: 'image/png',
-      fileName: `${baseName}_passport_sheet_4x6_${idStandard}.png`,
+      outputDataUrl: enc.dataUrl,
+      outputBytes: enc.bytes,
+      mimeType: enc.mimeType,
+      fileName: `${baseName}_passport_sheet_4x6_${idStandard}.${enc.ext}`,
       width: sheetW,
       height: sheetH,
       summary: `Generated 4×6" 300-DPI print sheet with ${photoCount} ${spec.label} biometric photos and cut guides.`,
@@ -2650,17 +2741,16 @@ export async function executeImageStudioTool(
         ctx.fillText(brandTag, t.w - bw - 4, t.h - 24);
       }
 
-      const dataUrl = c.toDataURL('image/png');
-      const pngBytes = dataUrlToUint8Array(dataUrl);
-      const fileName = `${baseName}_${t.key}.png`;
-      if (i === 0) previewUrl = dataUrl;
-      zip.file(fileName, pngBytes);
+      const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
+      const fileName = `${baseName}_${t.key}.${enc.ext}`;
+      if (i === 0) previewUrl = enc.dataUrl;
+      zip.file(fileName, enc.bytes);
       individualFiles.push({
         fileName,
-        mimeType: 'image/png',
-        bytes: pngBytes,
-        previewUrl: dataUrl,
-        sizeBytes: pngBytes.byteLength,
+        mimeType: enc.mimeType,
+        bytes: enc.bytes,
+        previewUrl: enc.dataUrl,
+        sizeBytes: enc.bytes.byteLength,
       });
       if (onProgress) onProgress(Math.round(((i + 1) / targets.length) * 90));
     }
@@ -2916,13 +3006,13 @@ export async function executeImageStudioTool(
       }
     }
 
-    const url = c.toDataURL('image/png');
+    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
     if (onProgress) onProgress(100);
     return {
-      outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
-      mimeType: 'image/png',
-      fileName: `${baseName}_pattern_${gridRepeat}_${tilingMode}.png`,
+      outputDataUrl: enc.dataUrl,
+      outputBytes: enc.bytes,
+      mimeType: enc.mimeType,
+      fileName: `${baseName}_pattern_${gridRepeat}_${tilingMode}.${enc.ext}`,
       width: c.width,
       height: c.height,
       summary: `Synthesized ${gridRepeat} (${tilingMode}) repeating pattern canvas (${c.width}×${c.height} px).`,

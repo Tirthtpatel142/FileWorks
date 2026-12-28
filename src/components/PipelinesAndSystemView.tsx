@@ -20,6 +20,7 @@ import {
   Copy,
   Archive,
   Search,
+  ArrowRight,
 } from 'lucide-react';
 import { PDF_TOOLS, IMAGE_TOOLS, StudioTool } from '../data/toolsCatalog';
 import type { SavedPipelinePreset } from '../utils/userStorage';
@@ -795,9 +796,11 @@ interface SystemAndLogsViewProps {
   onPreviewImported: (item: ImportedHistoryItem) => void;
   onDownloadImported: (item: ImportedHistoryItem) => void;
   onRemoveImported: (id: string) => void;
+  onSendImportedToTool?: (item: ImportedHistoryItem) => void;
   onPreviewCompleted: (item: CompletedOutputHistoryItem) => void;
   onDownloadCompleted: (item: CompletedOutputHistoryItem) => void;
   onRemoveCompleted: (id: string) => void;
+  onSendCompletedToTool?: (item: CompletedOutputHistoryItem) => void;
   onClearHistory: () => void;
   tempBlobsCount?: number;
   estimatedCacheBytes?: number;
@@ -815,9 +818,11 @@ export const SystemAndLogsView: React.FC<SystemAndLogsViewProps> = ({
   onPreviewImported,
   onDownloadImported,
   onRemoveImported,
+  onSendImportedToTool,
   onPreviewCompleted,
   onDownloadCompleted,
   onRemoveCompleted,
+  onSendCompletedToTool,
   onClearHistory,
   tempBlobsCount = 0,
   estimatedCacheBytes = 0,
@@ -1050,7 +1055,17 @@ export const SystemAndLogsView: React.FC<SystemAndLogsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+                  {onSendImportedToTool && (
+                    <button
+                      type="button"
+                      onClick={() => onSendImportedToTool(item)}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 glass-well hover:border-blue-500 rounded-xl flex items-center gap-1"
+                    >
+                      <ArrowRight className="w-3.5 h-3.5" />
+                      Send to Tool
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onPreviewImported(item)}
@@ -1147,7 +1162,17 @@ export const SystemAndLogsView: React.FC<SystemAndLogsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
+                  {onSendCompletedToTool && (item.mimeType === 'application/pdf' || item.mimeType.startsWith('image/')) && (
+                    <button
+                      type="button"
+                      onClick={() => onSendCompletedToTool(item)}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 glass-well hover:border-blue-500 rounded-xl flex items-center gap-1"
+                    >
+                      <ArrowRight className="w-3.5 h-3.5" />
+                      Send to Tool
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onPreviewCompleted(item)}

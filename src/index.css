@@ -14,7 +14,7 @@
     --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-nav-bar-height, 0px));
     --safe-left: max(env(safe-area-inset-left, 0px), var(--android-inset-left, 0px));
     --safe-right: max(env(safe-area-inset-right, 0px), var(--android-inset-right, 0px));
-    --mobile-dock-clearance: calc(76px + var(--safe-bottom) + 16px);
+    --mobile-dock-clearance: calc(92px + var(--safe-bottom));
   }
 
   html,
@@ -152,7 +152,6 @@
   position: absolute;
   border-radius: 9999px;
   pointer-events: none;
-  will-change: transform;
   contain: layout style paint;
   -webkit-mask-image: radial-gradient(circle at center, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0.45) 42%, transparent 72%);
   mask-image: radial-gradient(circle at center, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0.45) 42%, transparent 72%);
@@ -790,12 +789,10 @@ body,
 
 .liquid-wave-layer {
   animation: liquid-wave-drift 9s ease-in-out infinite;
-  will-change: transform;
 }
 
 .liquid-wave-layer-slow {
   animation: liquid-wave-drift 13s ease-in-out -4s infinite reverse;
-  will-change: transform;
 }
 
 /* 3D Refractive Liquid Glass Magnifying Sphere for 3-Way Theme Bubble Switch */
@@ -938,7 +935,6 @@ body,
 
 .glass-card-hover:hover {
   transform: translate3d(0, -2px, 0);
-  will-change: transform;
 }
 
 .glass-card-hover:active {
@@ -952,7 +948,6 @@ body,
 }
 
 .glass-card-hover:hover::before {
-  will-change: transform, opacity;
 }
 
 .tactile-press {
@@ -976,6 +971,14 @@ body,
 @media (max-width: 767px) {
   .mobile-scroll-clearance {
     padding-bottom: var(--mobile-dock-clearance) !important;
+  }
+  .mobile-keyboard-open .mobile-dock-autohide {
+    transform: translate3d(0, 140%, 0) !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+  .mobile-keyboard-open .mobile-scroll-clearance {
+    padding-bottom: 16px !important;
   }
 }
 
@@ -1014,7 +1017,6 @@ body,
 
 .elastic-switch-thumb {
   transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
-  will-change: transform;
 }
 
 button:active .elastic-switch-thumb {
@@ -1022,7 +1024,6 @@ button:active .elastic-switch-thumb {
 }
 
 .gpu-dock-item {
-  will-change: transform;
   transform-origin: center bottom;
 }
 
@@ -1033,12 +1034,10 @@ button:active .elastic-switch-thumb {
 }
 
 .radial-reveal-logo-flight {
-  will-change: transform, opacity;
   transform: translate3d(0, 0, 0);
 }
 
 .swipe-workspace-stage {
-  will-change: transform;
   touch-action: pan-y;
 }
 
@@ -1184,7 +1183,6 @@ button:active .elastic-switch-thumb {
 
 .icon-arrow-diag {
   transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform;
 }
 
 .group:hover .icon-arrow-diag,
@@ -1253,22 +1251,18 @@ button:active .elastic-switch-thumb {
 
 .clean-orb-breathe {
   animation: cleanOrbBreathe 3.2s ease-in-out infinite;
-  will-change: transform;
 }
 
 .clean-orb-ring-spin {
   animation: cleanOrbRingSpin 12s linear infinite;
-  will-change: transform;
 }
 
 .clean-sweep-ripple {
   animation: cleanSweepRipple 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  will-change: transform, opacity;
 }
 
 .onboarding-hero-float {
   animation: onboardingFloat 3.6s ease-in-out infinite;
-  will-change: transform;
 }
 
 @media (prefers-reduced-motion: reduce) {

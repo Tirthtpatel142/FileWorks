@@ -107,6 +107,7 @@ export interface PdfExecutionResult {
   previewText?: string;
   visualMeta?: PdfVisualSheetMeta;
   individualFiles?: IndividualOutputFile[];
+  looksLikeScannedPdf?: boolean;
 }
 
 export function buildPdfVisualMeta(
@@ -1151,6 +1152,263 @@ async function renderMultiPageTextPdf(options: {
   };
 }
 
+function decodeHtmlEntities(input: string): string {
+  const named: Record<string, string> = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    nbsp: ' ',
+    mdash: '--',
+    ndash: '-',
+    hellip: '...',
+    copy: '(c)',
+    reg: '(R)',
+    trade: '(TM)',
+    bull: '*',
+  };
+  return input
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code >= 32 && code <= 65535 ? String.fromCharCode(code) : ' ';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 32 && code <= 65535 ? String.fromCharCode(code) : ' ';
+    })
+    .replace(/&([a-zA-Z]+);/g, (full, name) => named[name.toLowerCase()] ?? full);
+}
+
+function hasReadablePdfText(pagesText: string[]): boolean {
+  const stripped = pagesText
+    .join(' ')
+    .replace(/\[Page\s+\d+\]/gi, '')
+    .replace(/\s+/g, '');
+  return stripped.length >= 15;
+}
+
+function wrapTextToWidth(
+  raw: string,
+  font: { widthOfTextAtSize: (t: string, s: number) => number },
+  size: number,
+  maxWidth: number
+): string[] {
+  const clean = sanitizeWinAnsi(raw).trim();
+  if (!clean) return [];
+  const words = clean.split(/\s+/);
+  const out: string[] = [];
+  let line = '';
+  for (const word of words) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (font.widthOfTextAtSize(candidate, size) <= maxWidth) {
+      line = candidate;
+    } else {
+      if (line) out.push(line);
+      if (font.widthOfTextAtSize(word, size) <= maxWidth) {
+        line = word;
+      } else {
+        let chunk = '';
+        for (const ch of word) {
+          if (font.widthOfTextAtSize(chunk + ch, size) <= maxWidth) {
+            chunk += ch;
+          } else {
+            if (chunk) out.push(chunk);
+            chunk = ch;
+          }
+        }
+        line = chunk;
+      }
+    }
+  }
+  if (line) out.push(line);
+  return out;
+}
+
+async function renderRichHtmlToPdf(
+  htmlSource: string,
+  options: { sourceFileName: string; pageSizeName?: string; orientation?: string }
+): Promise<{ bytes: Uint8Array; pageCount: number; previewText: string }> {
+  const titleMatch = htmlSource.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const extractedTitle = titleMatch
+    ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, '').trim())
+    : '';
+  const docTitle = extractedTitle || options.sourceFileName || 'HTML Document';
+
+  let prepped = htmlSource
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<head[\s\S]*?<\/head>/gi, '\n')
+    .replace(/<style[\s\S]*?<\/style>/gi, '\n')
+    .replace(/<script[\s\S]*?<\/script>/gi, '\n')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, '\n');
+
+  // Track ordered/unordered list items before flattening tags
+  prepped = prepped
+    .replace(/<hr\b[^>]*\/?>/gi, '\n@@HR@@\n')
+    .replace(/<br\b[^>]*\/?>/gi, '\n')
+    .replace(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi, (_, inner) => `\n@@H1@@${inner.replace(/<[^>]+>/g, ' ')}\n`)
+    .replace(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi, (_, inner) => `\n@@H2@@${inner.replace(/<[^>]+>/g, ' ')}\n`)
+    .replace(/<h[3-6]\b[^>]*>([\s\S]*?)<\/h[3-6]>/gi, (_, inner) => `\n@@H3@@${inner.replace(/<[^>]+>/g, ' ')}\n`)
+    .replace(/<\/t[hd]>/gi, ' | ')
+    .replace(/<\/tr>/gi, '\n')
+    .replace(/<tr\b[^>]*>/gi, '\n@@TR@@')
+    .replace(/<li\b[^>]*>/gi, '\n@@LI@@* ')
+    .replace(/<\/(li|p|div|section|article|blockquote|pre|table)>/gi, '\n');
+
+  const rawBlocks = decodeHtmlEntities(prepped.replace(/<[^>]+>/g, ' '))
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter(Boolean);
+
+  type BlockKind = 'h1' | 'h2' | 'h3' | 'hr' | 'li' | 'tr' | 'p';
+  const blocks: Array<{ kind: BlockKind; text: string }> = [];
+  for (const rawLine of rawBlocks) {
+    if (rawLine === '@@HR@@') {
+      blocks.push({ kind: 'hr', text: '' });
+    } else if (rawLine.startsWith('@@H1@@')) {
+      const txt = rawLine.slice(6).trim();
+      if (txt) blocks.push({ kind: 'h1', text: txt });
+    } else if (rawLine.startsWith('@@H2@@')) {
+      const txt = rawLine.slice(6).trim();
+      if (txt) blocks.push({ kind: 'h2', text: txt });
+    } else if (rawLine.startsWith('@@H3@@')) {
+      const txt = rawLine.slice(6).trim();
+      if (txt) blocks.push({ kind: 'h3', text: txt });
+    } else if (rawLine.startsWith('@@LI@@')) {
+      const txt = rawLine.slice(6).trim();
+      if (txt) blocks.push({ kind: 'li', text: txt });
+    } else if (rawLine.startsWith('@@TR@@')) {
+      const txt = rawLine.slice(6).replace(/\|\s*$/, '').trim();
+      if (txt) blocks.push({ kind: 'tr', text: txt });
+    } else {
+      blocks.push({ kind: 'p', text: rawLine });
+    }
+  }
+  if (blocks.length === 0) {
+    blocks.push({ kind: 'p', text: '(Empty HTML document)' });
+  }
+
+  const outDoc = await PDFDocument.create();
+  outDoc.setTitle(sanitizeWinAnsi(docTitle));
+  const fontBold = await outDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontBody = await outDoc.embedFont(StandardFonts.Helvetica);
+
+  const baseSize: [number, number] =
+    String(options.pageSizeName || 'A4').toLowerCase() === 'letter'
+      ? PageSizes.Letter
+      : PageSizes.A4;
+  const pageSize: [number, number] =
+    String(options.orientation || '').toLowerCase() === 'landscape'
+      ? [baseSize[1], baseSize[0]]
+      : baseSize;
+
+  const marginX = 44;
+  const topY = pageSize[1] - 64;
+  const bottomY = 48;
+  const maxTextW = pageSize[0] - marginX * 2;
+
+  let page = outDoc.addPage(pageSize);
+  const pagesCreated = [page];
+
+  // Clean document header strip on Page 1
+  page.drawRectangle({
+    x: marginX - 6,
+    y: pageSize[1] - 48,
+    width: pageSize[0] - (marginX - 6) * 2,
+    height: 24,
+    color: rgb(0.07, 0.11, 0.2),
+  });
+  page.drawText(sanitizeWinAnsi(docTitle).slice(0, 72), {
+    x: marginX,
+    y: pageSize[1] - 40,
+    size: 10,
+    font: fontBold,
+    color: rgb(0.96, 0.98, 1),
+  });
+
+  let cursorY = topY;
+  const ensureSpace = (needed: number) => {
+    if (cursorY - needed < bottomY) {
+      page = outDoc.addPage(pageSize);
+      pagesCreated.push(page);
+      cursorY = pageSize[1] - 48;
+    }
+  };
+
+  for (const blk of blocks) {
+    if (blk.kind === 'hr') {
+      ensureSpace(14);
+      page.drawLine({
+        start: { x: marginX, y: cursorY },
+        end: { x: pageSize[0] - marginX, y: cursorY },
+        thickness: 0.75,
+        color: rgb(0.78, 0.82, 0.88),
+      });
+      cursorY -= 12;
+      continue;
+    }
+
+    const isHeading = blk.kind === 'h1' || blk.kind === 'h2' || blk.kind === 'h3';
+    const font = isHeading ? fontBold : fontBody;
+    const size =
+      blk.kind === 'h1' ? 16 : blk.kind === 'h2' ? 13 : blk.kind === 'h3' ? 11.5 : 10;
+    const lineH = size * 1.48;
+    const indent = blk.kind === 'li' ? 12 : 0;
+    const wrapped = wrapTextToWidth(blk.text, font, size, maxTextW - indent);
+
+    if (isHeading) {
+      ensureSpace(lineH * wrapped.length + 10);
+      cursorY -= 4;
+    }
+
+    if (blk.kind === 'tr') {
+      ensureSpace(lineH + 6);
+      page.drawRectangle({
+        x: marginX - 4,
+        y: cursorY - lineH * wrapped.length + 3,
+        width: maxTextW + 8,
+        height: lineH * wrapped.length + 2,
+        color: rgb(0.97, 0.98, 0.99),
+        borderColor: rgb(0.86, 0.89, 0.93),
+        borderWidth: 0.4,
+      });
+    }
+
+    for (const line of wrapped) {
+      ensureSpace(lineH + 2);
+      page.drawText(line, {
+        x: marginX + indent,
+        y: cursorY,
+        size,
+        font,
+        color: isHeading ? rgb(0.06, 0.1, 0.18) : rgb(0.15, 0.19, 0.26),
+      });
+      cursorY -= lineH;
+    }
+    cursorY -= isHeading ? 4 : 3;
+  }
+
+  const totalPages = pagesCreated.length;
+  pagesCreated.forEach((pg, idx) => {
+    const { width } = pg.getSize();
+    pg.drawText(`Page ${idx + 1} of ${totalPages}`, {
+      x: width - 98,
+      y: 24,
+      size: 8.5,
+      font: fontBody,
+      color: rgb(0.45, 0.5, 0.58),
+    });
+  });
+
+  return {
+    bytes: await outDoc.save({ useObjectStreams: false }),
+    pageCount: totalPages,
+    previewText: blocks
+      .map((b) => (b.kind === 'hr' ? '---' : b.text))
+      .join('\n'),
+  };
+}
+
 const DIRECT_TEXT_OR_URL_TOOLS = new Set([
   'pdf-27-html-to-pdf',
   'pdf-28-url-to-pdf',
@@ -1927,6 +2185,7 @@ async function executePdfStudioToolCore(
         mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         fileName: `${baseName}.docx`,
         pageCount: totalPages,
+        looksLikeScannedPdf: !hasReadablePdfText(pagesText),
         summary: `Converted ${totalPages} PDF page(s) into a valid OpenXML Word (.docx) package (${params.preserveLayout || 'flowing'} mode).`,
         previewText: pagesText.join('\n\n'),
       };
@@ -1965,6 +2224,7 @@ async function executePdfStudioToolCore(
         mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         fileName: `${baseName}.xlsx`,
         pageCount: totalPages,
+        looksLikeScannedPdf: !hasReadablePdfText(pagesText),
         summary: `Extracted ${allRows.length - 1} structured data row(s) across ${multiSheet && perPageSheets.length > 1 ? Math.min(21, perPageSheets.length + 1) : 1} Excel sheet(s).`,
         previewText: preview,
       };
@@ -1979,6 +2239,7 @@ async function executePdfStudioToolCore(
         mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
         fileName: `${baseName}.pptx`,
         pageCount: totalPages,
+        looksLikeScannedPdf: !hasReadablePdfText(pagesText),
         summary: `Generated ${pagesText.length}-slide PowerPoint (.pptx) presentation (${params.slideRatio || '16:9'}) from ${primaryFile.name}.`,
         previewText: pagesText.map((t, i) => `[Slide ${i + 1}]\n${t}`).join('\n\n'),
       };
@@ -2094,6 +2355,7 @@ ${sectionsHtml}
         mimeType: 'text/html',
         fileName: `${baseName}.html`,
         pageCount: totalPages,
+        looksLikeScannedPdf: !hasReadablePdfText(pagesText),
         summary: `Converted ${totalPages} page(s) of PDF content into semantic HTML5.`,
         previewText: html,
       };
@@ -2112,6 +2374,7 @@ ${sectionsHtml}
         mimeType: 'text/plain',
         fileName: `${baseName}.txt`,
         pageCount: totalPages,
+        looksLikeScannedPdf: !hasReadablePdfText(pagesText),
         summary: `Extracted ${outBytes.byteLength} bytes of UTF-8 plain text from ${totalPages} page(s).`,
         previewText: txt,
       };
@@ -2183,6 +2446,7 @@ ${pagesXml}
         mimeType: 'text/csv',
         fileName: `${baseName}.csv`,
         pageCount: totalPages,
+        looksLikeScannedPdf: !hasReadablePdfText(pagesText),
         summary: `Extracted ${csvRows.length - 1} tabular row(s) from ${totalPages} page(s) using "${rawDelim}" delimiter.`,
         previewText: csv,
       };
@@ -2219,6 +2483,7 @@ ${pagesXml}
         mimeType: 'text/markdown',
         fileName: `${baseName}.md`,
         pageCount: totalPages,
+        looksLikeScannedPdf: !hasReadablePdfText(pagesText),
         summary: `Converted ${totalPages} PDF page(s) into Markdown (.md)${usedCloudAi ? ' via Cloud Polish' : ' (Local Offline)'}.`,
         previewText: md,
       };
@@ -2257,7 +2522,8 @@ ${pagesXml}
       const isPpt = toolId === 'pdf-25-ppt-to-pdf';
 
       let rawSource = '';
-      if (primaryFile.bytes.byteLength > 0) {
+      const useUploadedFile = primaryFile.bytes.byteLength > 0 && params.inputMode !== 'paste';
+      if (useUploadedFile) {
         if (isPpt) {
           rawSource = await extractTextFromAnyFile(primaryFile.name, primaryFile.bytes, {
             includeSpeakerNotes: Boolean(params.includeSpeakerNotes ?? false),
@@ -2269,6 +2535,8 @@ ${pagesXml}
         rawSource = String(params.markdownText || '# Markdown Document\n\n- Enter markdown content');
       } else if (isPlainTxt) {
         rawSource = String(params.plainText || 'Plain text document');
+      } else if (primaryFile.bytes.byteLength > 0) {
+        rawSource = primaryFile.text || (await extractTextFromAnyFile(primaryFile.name, primaryFile.bytes));
       }
 
       if (!rawSource.trim()) {
@@ -2368,23 +2636,18 @@ ${pagesXml}
         primaryFile.bytes.byteLength > 0
           ? new TextDecoder('utf-8', { fatal: false }).decode(primaryFile.bytes)
           : '';
-      const htmlSource = String(params.htmlSource || params.htmlSnippet || fileHtml || '');
+      const useUploadedFile = primaryFile.bytes.byteLength > 0 && params.inputMode !== 'paste';
+      const htmlSource = useUploadedFile
+        ? fileHtml
+        : String(params.htmlSource || params.htmlSnippet || fileHtml || '');
       if (!htmlSource.trim()) {
         throw new Error('Provide HTML source markup or upload an .html file.');
       }
-      const strippedLines = htmlSource
-        .replace(/<style[\s\S]*?<\/style>/gi, '')
-        .replace(/<script[\s\S]*?<\/script>/gi, '')
-        .replace(/<\/(p|div|h[1-6]|li|tr|br)>/gi, '\n')
-        .replace(/<[^>]+>/g, ' ')
-        .split(/\r?\n/)
-        .map((l) => l.replace(/\s+/g, ' ').trim())
-        .filter(Boolean);
 
-      const { bytes, pageCount } = await renderMultiPageTextPdf({
-        title: 'HTML Document to PDF Render',
-        subtitle: `Source: ${primaryFile.name}`,
-        lines: strippedLines.length > 0 ? strippedLines : [htmlSource],
+      const { bytes, pageCount, previewText } = await renderRichHtmlToPdf(htmlSource, {
+        sourceFileName: primaryFile.name,
+        pageSizeName: String(params.pageSize || 'A4'),
+        orientation: String(params.orientation || 'portrait'),
       });
 
       return {
@@ -2392,8 +2655,8 @@ ${pagesXml}
         mimeType: 'application/pdf',
         fileName: `${baseName}_html.pdf`,
         pageCount,
-        summary: `Rendered HTML markup into a ${pageCount}-page vector PDF document.`,
-        previewText: strippedLines.join('\n'),
+        summary: `Converted ${useUploadedFile ? `uploaded file "${primaryFile.name}"` : 'HTML markup'} into a ${pageCount}-page formatted PDF document.`,
+        previewText,
       };
     }
 
@@ -3553,6 +3816,7 @@ ${pagesXml}
         mimeType: 'text/plain',
         fileName: `${baseName}_extracted_text.txt`,
         pageCount: totalPages,
+        looksLikeScannedPdf: !hasReadablePdfText(pagesText),
         summary: `Extracted ${wordCount} words (${charCount} chars) across ${totalPages} page(s).`,
         previewText: txt,
       };

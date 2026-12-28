@@ -12,10 +12,93 @@ import {
 } from 'lucide-react';
 import type { PdfVisualSheetMeta } from '../utils/pdfEngine';
 import {
-  loadPdfjsDocument,
   renderPdfPageToCanvas,
   renderPdfThumbnailStrip,
 } from '../utils/pdfjsHelper';
+import {
+  computePdfFingerprint,
+  getCachedPageRender,
+  getCachedPdfDocument,
+  renderCachedPdfPageDataUrl,
+  setCachedPageRender,
+} from '../utils/pdfPreviewCache';
+
+export const PdfPageCardThumbnail: React.FC<{
+  pdfBytes: Uint8Array;
+  pageNumber?: number;
+  widthPx?: number;
+  alt: string;
+  className?: string;
+}> = React.memo(({ pdfBytes, pageNumber = 1, widthPx = 360, alt, className = '' }) => {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [thumbUrl, setThumbUrl] = useState<string | null>(() => {
+    const fp = computePdfFingerprint(pdfBytes);
+    const bucketW = Math.max(120, Math.round(widthPx / 40) * 40);
+    return getCachedPageRender(fp, pageNumber, bucketW, 0)?.dataUrl || null;
+  });
+  const [isVisible, setIsVisible] = useState<boolean>(
+    () => typeof IntersectionObserver === 'undefined'
+  );
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setIsVisible(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setIsVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '140px' }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [pdfBytes]);
+
+  useEffect(() => {
+    if (!isVisible) return;
+    const fp = computePdfFingerprint(pdfBytes);
+    const bucketW = Math.max(120, Math.round(widthPx / 40) * 40);
+    const cached = getCachedPageRender(fp, pageNumber, bucketW, 0);
+    if (cached) {
+      setThumbUrl(cached.dataUrl);
+      return;
+    }
+    const ctrl = new AbortController();
+    void renderCachedPdfPageDataUrl(pdfBytes, pageNumber, widthPx, ctrl.signal)
+      .then((res) => {
+        if (!ctrl.signal.aborted && res?.dataUrl) {
+          setThumbUrl(res.dataUrl);
+        }
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [isVisible, pdfBytes, pageNumber, widthPx]);
+
+  return (
+    <div
+      ref={hostRef}
+      className={`relative overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center ${className}`}
+    >
+      {thumbUrl ? (
+        <img
+          src={thumbUrl}
+          alt={alt}
+          loading="lazy"
+          className="w-full h-full object-contain block"
+        />
+      ) : (
+        <span className="text-[10px] font-mono font-bold text-blue-600 dark:text-blue-400 animate-pulse">
+          PDF
+        </span>
+      )}
+    </div>
+  );
+});
 
 export interface PdfDrawStroke {
   pageNumber: number;
@@ -111,31 +194,27 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
       setPageNum(clamped);
       onPageNumChange?.(clamped);
     };
-    const docRef = useRef<Awaited<ReturnType<typeof loadPdfjsDocument>> | null>(null);
+    const docRef = useRef<{ fingerprint: string; doc: any } | null>(null);
+    const renderAbortRef = useRef<AbortController | null>(null);
 
-    // Load PDF document via pdfjs-dist whenever bytes reference changes
+    // Load PDF document via shared LRU cache whenever bytes reference changes
     useEffect(() => {
       let cancelled = false;
-      setRendering(true);
       setRenderError(null);
       setPageNum(1);
       setActiveSubTab('canvas');
 
+      const fp = computePdfFingerprint(pdfBytes);
+      if (docRef.current?.fingerprint !== fp) {
+        setRendering(true);
+      }
+
       const loadDoc = async () => {
         try {
-          if (docRef.current) {
-            await docRef.current.cleanup?.().catch(() => {});
-            await docRef.current.loadingTask?.destroy?.().catch(() => {});
-            docRef.current = null;
-          }
-          const loaded = await loadPdfjsDocument(pdfBytes);
-          if (cancelled) {
-            await loaded.cleanup?.().catch(() => {});
-            await loaded.loadingTask?.destroy?.().catch(() => {});
-            return;
-          }
+          const loaded = await getCachedPdfDocument(pdfBytes);
+          if (cancelled) return;
           docRef.current = loaded;
-          setNumPages(Math.max(1, loaded.numPages || 1));
+          setNumPages(Math.max(1, loaded.doc.numPages || 1));
         } catch (err: any) {
           if (!cancelled) {
             setRenderError(err?.message || 'Unable to render this PDF.');
@@ -150,47 +229,99 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
       };
     }, [pdfBytes]);
 
-    // Cleanup pdfjs document proxy on unmount
+    // Cancel any in-flight canvas render task on unmount (doc proxy lifecycle managed by LRU cache)
     useEffect(() => {
       return () => {
-        if (docRef.current) {
-          const prev = docRef.current;
-          docRef.current = null;
-          void prev.cleanup?.().catch(() => {});
-          void prev.loadingTask?.destroy?.().catch(() => {});
+        if (renderAbortRef.current) {
+          renderAbortRef.current.abort();
+          renderAbortRef.current = null;
         }
       };
     }, []);
 
-    // Render active page to Canvas when pageNum, zoomMode, container size, or doc changes
+    // Render active page to Canvas with instant LRU hit & width/DPR bounds
     const renderActivePage = useCallback(async () => {
-      const doc = docRef.current;
+      const entry = docRef.current;
       const canvas = canvasRef.current;
-      if (!doc || !canvas || activeSubTab !== 'canvas') return;
+      if (!entry?.doc || !canvas || activeSubTab !== 'canvas') return;
 
-      setRendering(true);
+      if (renderAbortRef.current) {
+        renderAbortRef.current.abort();
+      }
+      const ctrl = new AbortController();
+      renderAbortRef.current = ctrl;
+
       try {
-        const containerW = Math.max(240, (containerRef.current?.clientWidth || 520) - 24);
-        const page = await doc.getPage(Math.max(1, Math.min(doc.numPages || 1, pageNum)));
+        const doc = entry.doc;
+        const safePage = Math.max(1, Math.min(doc.numPages || 1, pageNum));
+        const maxInlineW = fullHeight ? 1120 : 760;
+        const containerW = Math.min(
+          maxInlineW,
+          Math.max(240, (containerRef.current?.clientWidth || 520) - 24)
+        );
+        const page = await doc.getPage(safePage);
+        if (ctrl.signal.aborted) return;
+
         const vp1 = page.getViewport({ scale: 1 });
         const fitScale = Math.min(1.55, Math.max(0.45, containerW / Math.max(1, vp1.width)));
         const scale = zoomMode === 'fit' ? fitScale : zoomMode === 150 ? 1.5 : 1.0;
+        const targetCssW = Math.round(vp1.width * scale);
+        const widthBucket = Math.max(160, Math.round(targetCssW / 40) * 40);
+        const rotKey = 0;
 
-        const dims = await renderPdfPageToCanvas(
-          doc,
-          pageNum,
-          canvas,
-          scale,
-          visualMeta?.rotationDeg ? 0 : 0
-        );
+        const cached = getCachedPageRender(entry.fingerprint, safePage, widthBucket, rotKey);
+        if (cached && zoomMode !== 150 && !fullHeight) {
+          const cachedImg = new Image();
+          cachedImg.onload = () => {
+            if (ctrl.signal.aborted || !canvasRef.current) return;
+            const c = canvasRef.current;
+            const dpr = typeof window !== 'undefined' ? Math.min(1.5, window.devicePixelRatio || 1) : 1;
+            c.width = Math.max(1, Math.floor(cached.width * dpr));
+            c.height = Math.max(1, Math.floor(cached.height * dpr));
+            c.style.width = `${cached.width}px`;
+            c.style.height = `${cached.height}px`;
+            const ctx = c.getContext('2d');
+            if (ctx) {
+              ctx.setTransform(1, 0, 0, 1, 0, 0);
+              ctx.drawImage(cachedImg, 0, 0, c.width, c.height);
+            }
+            setCanvasCssDims({ w: cached.width, h: cached.height });
+            setRenderError(null);
+            setRendering(false);
+          };
+          cachedImg.src = cached.dataUrl;
+          return;
+        }
+
+        setRendering(true);
+        const dims = await renderPdfPageToCanvas(doc, safePage, canvas, scale, 0, {
+          maxDpr: fullHeight ? 2 : 1.5,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted) return;
+
+        if (!fullHeight && zoomMode !== 150) {
+          try {
+            setCachedPageRender(entry.fingerprint, safePage, widthBucket, rotKey, {
+              dataUrl: canvas.toDataURL('image/png'),
+              width: dims.width,
+              height: dims.height,
+            });
+          } catch {
+            // ignore cache serialization errors
+          }
+        }
         setCanvasCssDims({ w: dims.width, h: dims.height });
         setRenderError(null);
       } catch (err: any) {
+        if (ctrl.signal.aborted || err?.name === 'RenderingCancelledException') return;
         setRenderError(err?.message || 'Failed to render PDF page.');
       } finally {
-        setRendering(false);
+        if (!ctrl.signal.aborted) {
+          setRendering(false);
+        }
       }
-    }, [numPages, pageNum, zoomMode, activeSubTab, visualMeta?.rotationDeg, pdfBytes]);
+    }, [numPages, pageNum, zoomMode, activeSubTab, pdfBytes, fullHeight]);
 
     useEffect(() => {
       void renderActivePage();

@@ -576,6 +576,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
   );
   const [lastRateSyncTime, setLastRateSyncTime] = useState<string>(initialFx.syncTime);
   const [isSyncingRates, setIsSyncingRates] = useState<boolean>(false);
+  const [currencyFilter, setCurrencyFilter] = useState<string>('');
 
   // Live ticking UTC clock state for #28 World Time Converter
   const [liveUtcDate, setLiveUtcDate] = useState<Date>(() => new Date());
@@ -1686,66 +1687,143 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      From Currency
-                    </label>
-                    <select
-                      value={fromCode}
-                      onChange={(e) => {
-                        const nextFrom = e.target.value;
-                        const nextFromMeta =
-                          allCurrenciesWithLiveRates.find((c) => c.code === nextFrom) ||
-                          resolveCurrencyMetadata(nextFrom, liveUsdRates[nextFrom] ?? 1);
-                        const nextCross = roundClean(
-                          toMeta.ratePerUsd / nextFromMeta.ratePerUsd,
-                          6
-                        );
-                        updateState({
-                          fromCurrency: nextFrom,
-                          customRate: nextCross,
-                        });
-                      }}
-                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs"
-                    >
-                      {allCurrenciesWithLiveRates.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.code} — {c.name} ({c.symbol})
-                        </option>
-                      ))}
-                    </select>
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-0.5">
+                      Quick Target:
+                    </span>
+                    {[
+                      { code: 'INR', symbol: '₹' },
+                      { code: 'USD', symbol: '$' },
+                      { code: 'EUR', symbol: '€' },
+                      { code: 'GBP', symbol: '£' },
+                      { code: 'AED', symbol: 'د.إ' },
+                      { code: 'CAD', symbol: 'C$' },
+                      { code: 'AUD', symbol: 'A$' },
+                      { code: 'JPY', symbol: '¥' },
+                    ].map((chip) => {
+                      const active = toCode === chip.code;
+                      return (
+                        <button
+                          key={chip.code}
+                          type="button"
+                          onClick={() => {
+                            if (chip.code === fromCode) {
+                              updateState({
+                                fromCurrency: toCode,
+                                toCurrency: fromCode,
+                                customRate: roundClean(1 / effectiveRate, 6),
+                              });
+                              return;
+                            }
+                            const nextMeta =
+                              allCurrenciesWithLiveRates.find((c) => c.code === chip.code) ||
+                              resolveCurrencyMetadata(chip.code, liveUsdRates[chip.code] ?? 1);
+                            updateState({
+                              toCurrency: chip.code,
+                              customRate: roundClean(nextMeta.ratePerUsd / fromMeta.ratePerUsd, 6),
+                            });
+                          }}
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold border transition-colors ${
+                            active
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-500'
+                          }`}
+                        >
+                          {chip.code} {chip.symbol}
+                        </button>
+                      );
+                    })}
                   </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      To Currency
-                    </label>
-                    <select
-                      value={toCode}
-                      onChange={(e) => {
-                        const nextTo = e.target.value;
-                        const nextToMeta =
-                          allCurrenciesWithLiveRates.find((c) => c.code === nextTo) ||
-                          resolveCurrencyMetadata(nextTo, liveUsdRates[nextTo] ?? 1);
-                        const nextCross = roundClean(
-                          nextToMeta.ratePerUsd / fromMeta.ratePerUsd,
-                          6
-                        );
-                        updateState({
-                          toCurrency: nextTo,
-                          customRate: nextCross,
-                        });
-                      }}
-                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs"
-                    >
-                      {allCurrenciesWithLiveRates.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.code} — {c.name} ({c.symbol})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <input
+                    type="search"
+                    value={currencyFilter}
+                    onChange={(e) => setCurrencyFilter(e.target.value)}
+                    placeholder="Filter currencies by code or name (e.g. EUR, Rupee, Peso)..."
+                    aria-label="Filter currencies"
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-1.5 text-xs"
+                  />
                 </div>
+
+                {(() => {
+                  const q = currencyFilter.trim().toLowerCase();
+                  const matches = q
+                    ? allCurrenciesWithLiveRates.filter(
+                        (c) =>
+                          c.code.toLowerCase().includes(q) ||
+                          c.name.toLowerCase().includes(q) ||
+                          c.symbol.toLowerCase().includes(q)
+                      )
+                    : allCurrenciesWithLiveRates;
+                  const fromList = matches.some((c) => c.code === fromCode)
+                    ? matches
+                    : [fromMeta, ...matches];
+                  const toList = matches.some((c) => c.code === toCode)
+                    ? matches
+                    : [toMeta, ...matches];
+                  return (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                          From Currency
+                        </label>
+                        <select
+                          value={fromCode}
+                          onChange={(e) => {
+                            const nextFrom = e.target.value;
+                            const nextFromMeta =
+                              allCurrenciesWithLiveRates.find((c) => c.code === nextFrom) ||
+                              resolveCurrencyMetadata(nextFrom, liveUsdRates[nextFrom] ?? 1);
+                            const nextCross = roundClean(
+                              toMeta.ratePerUsd / nextFromMeta.ratePerUsd,
+                              6
+                            );
+                            updateState({
+                              fromCurrency: nextFrom,
+                              customRate: nextCross,
+                            });
+                          }}
+                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs"
+                        >
+                          {fromList.map((c) => (
+                            <option key={c.code} value={c.code}>
+                              {c.code} — {c.name} ({c.symbol})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                          To Currency
+                        </label>
+                        <select
+                          value={toCode}
+                          onChange={(e) => {
+                            const nextTo = e.target.value;
+                            const nextToMeta =
+                              allCurrenciesWithLiveRates.find((c) => c.code === nextTo) ||
+                              resolveCurrencyMetadata(nextTo, liveUsdRates[nextTo] ?? 1);
+                            const nextCross = roundClean(
+                              nextToMeta.ratePerUsd / fromMeta.ratePerUsd,
+                              6
+                            );
+                            updateState({
+                              toCurrency: nextTo,
+                              customRate: nextCross,
+                            });
+                          }}
+                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs"
+                        >
+                          {toList.map((c) => (
+                            <option key={c.code} value={c.code}>
+                              {c.code} — {c.name} ({c.symbol})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
                   <div className="flex items-center justify-between text-xs">
@@ -2773,6 +2851,8 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                         ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                         : k === 'Ans'
                         ? 'bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30'
+                        : k === '%'
+                        ? 'bg-blue-500/15 hover:bg-blue-500/25 text-blue-700 dark:text-blue-300 border border-blue-500/30'
                         : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700'
                     }`}
                   >
@@ -3240,9 +3320,20 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Target / Reference Date
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Target / Reference Date
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateState({ targetDate: new Date().toISOString().slice(0, 10) })
+                    }
+                    className="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 transition-colors"
+                  >
+                    Today
+                  </button>
+                </div>
                 <input
                   type="date"
                   value={targetStr}
@@ -3545,10 +3636,23 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                         {info.dateStr} · {info.isBusiness ? 'Business Hours' : 'Off-Hours'}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <span className="text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
                         {info.timeStr}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyText(
+                            `${zone.replace(/_/g, ' ')}: ${info.timeStr} (${info.dateStr})`
+                          )
+                        }
+                        aria-label={`Copy time for ${zone}`}
+                        title="Copy city time"
+                        className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
                       {selectedZones.length > 1 && (
                         <button
                           type="button"

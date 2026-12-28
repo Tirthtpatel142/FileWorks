@@ -6,6 +6,7 @@ import {
   encodeRgbaToTiff,
   encodePngToIco,
   extractDominantColors,
+  resolveOutputEncoding,
 } from './imageWorkerEngine';
 
 test('processRgbaBuffer executes Manual BG Eraser, De-noise, DocShadow, Dehaze, Blur, Pixelation, Artistic, Color LUTs & Glitch with progress updates', () => {
@@ -73,4 +74,23 @@ test('extractDominantColors returns 5 valid HEX color strings', () => {
   const palette = extractDominantColors(rgba, 5);
   assert.equal(palette.length, 5);
   assert.ok(palette[0].startsWith('#'));
+});
+
+test('resolveOutputEncoding preserves input photo format on Auto (Keep) and respects alpha & overrides', () => {
+  const jpgAuto = resolveOutputEncoding('portrait.jpg', '', { outputFormat: 'auto' }, false);
+  assert.deepEqual(jpgAuto, { mimeType: 'image/jpeg', ext: 'jpg', quality: 0.92 });
+
+  const webpAuto = resolveOutputEncoding('hero.webp', '', { outputFormat: 'auto' }, false);
+  assert.deepEqual(webpAuto, { mimeType: 'image/webp', ext: 'webp', quality: 0.9 });
+
+  const dataUrlJpg = resolveOutputEncoding('image', 'data:image/jpeg;base64,AAAA', {}, false);
+  assert.equal(dataUrlJpg.ext, 'jpg');
+
+  const alphaForced = resolveOutputEncoding('portrait.jpg', '', { outputFormat: 'auto' }, true);
+  assert.equal(alphaForced.mimeType, 'image/png');
+  assert.equal(alphaForced.ext, 'png');
+
+  const explicitWebp = resolveOutputEncoding('photo.jpg', '', { outputFormat: 'webp' }, true);
+  assert.equal(explicitWebp.mimeType, 'image/webp');
+  assert.equal(explicitWebp.ext, 'webp');
 });

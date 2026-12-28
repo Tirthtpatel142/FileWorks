@@ -320,3 +320,61 @@ test('pdf-2-split individualFiles, descending/OOB parsePageSelection, pdf-4 all-
     /encrypted|password-protected/i
   );
 });
+
+test('pdf-27-html-to-pdf prioritizes uploaded HTML over default htmlSource, decodes entities, paginates & detects scanned PDFs', async () => {
+  const longHtmlBody = Array.from(
+    { length: 70 },
+    (_, i) =>
+      `<h2>Section ${i + 1} &amp; Audit</h2><p>Row ${i + 1} &mdash; Verified &lt;clean&gt; &quot;HTML&quot; parsing into structured multi-page PDF output.</p><ul><li>Bullet A &bull; Item ${i + 1}</li></ul>`
+  ).join('\n');
+  const htmlBytes = new TextEncoder().encode(`<!doctype html><html><body>${longHtmlBody}</body></html>`);
+
+  const fromUploadedFile = await executePdfStudioTool(
+    'pdf-27-html-to-pdf',
+    [{ name: 'report.html', bytes: htmlBytes }],
+    {
+      htmlSource: '<h1>Default Fallback Snippet Should Be Ignored</h1>',
+      pageSize: 'Letter',
+      orientation: 'landscape',
+    }
+  );
+  assert.equal(fromUploadedFile.mimeType, 'application/pdf');
+  assert.ok(fromUploadedFile.pageCount >= 2, 'Long uploaded HTML file should paginate onto >= 2 pages');
+  const extractedHtmlPdfText = await extractTextFromPdfBytes(fromUploadedFile.outputBytes);
+  assert.ok(extractedHtmlPdfText.includes('Section 1 & Audit'), 'Decoded &amp; from uploaded HTML must appear');
+  assert.ok(!extractedHtmlPdfText.includes('Default Fallback Snippet Should Be Ignored'), 'Uploaded HTML must override default htmlSource');
+
+  const loadedLandscape = await PDFDocument.load(fromUploadedFile.outputBytes);
+  const p0 = loadedLandscape.getPages()[0].getSize();
+  assert.ok(p0.width > p0.height, 'Landscape orientation must set width > height');
+
+  const fromPasteOverride = await executePdfStudioTool(
+    'pdf-27-html-to-pdf',
+    [{ name: 'report.html', bytes: htmlBytes }],
+    {
+      inputMode: 'paste',
+      htmlSource: '<h1>Explicit Pasted HTML Wins</h1><p>Manual paste mode works cleanly.</p>',
+    }
+  );
+  const pasteExtracted = await extractTextFromPdfBytes(fromPasteOverride.outputBytes);
+  assert.ok(pasteExtracted.includes('Explicit Pasted HTML Wins'));
+
+  // Blank / zero-text PDF should flag looksLikeScannedPdf
+  const blankDoc = await PDFDocument.create();
+  blankDoc.addPage([595, 842]);
+  const blankBytes = await blankDoc.save();
+  const scanRes = await executePdfStudioTool(
+    'pdf-49-extract-text',
+    [{ name: 'scanned.pdf', bytes: blankBytes }],
+    { includeWordStats: false }
+  );
+  assert.equal(scanRes.looksLikeScannedPdf, true);
+
+  const textRes = await executePdfStudioTool(
+    'pdf-49-extract-text',
+    [{ name: 'digital.pdf', bytes: fromUploadedFile.outputBytes }],
+    { includeWordStats: false }
+  );
+  assert.equal(textRes.looksLikeScannedPdf, false);
+});
+

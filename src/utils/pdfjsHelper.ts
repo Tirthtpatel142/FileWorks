@@ -60,7 +60,8 @@ export async function renderPdfPageToCanvas(
   pageNumber: number,
   canvas: HTMLCanvasElement,
   targetScale = 1.4,
-  rotationOffsetDeg = 0
+  rotationOffsetDeg = 0,
+  options?: { maxDpr?: number; signal?: AbortSignal }
 ): Promise<{ width: number; height: number }> {
   const safePage = Math.max(1, Math.min(doc.numPages || 1, pageNumber));
   const page = await doc.getPage(safePage);
@@ -69,8 +70,9 @@ export async function renderPdfPageToCanvas(
     rotation: ((page.rotate || 0) + rotationOffsetDeg) % 360,
   });
 
+  const maxDpr = options?.maxDpr ?? 1.5;
   const dpr =
-    typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    typeof window !== 'undefined' ? Math.min(maxDpr, window.devicePixelRatio || 1) : 1;
   const pixelW = Math.max(1, Math.floor(baseViewport.width * dpr));
   const pixelH = Math.max(1, Math.floor(baseViewport.height * dpr));
 
@@ -93,7 +95,26 @@ export async function renderPdfPageToCanvas(
     viewport: baseViewport,
     transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
   };
-  await page.render(renderContext).promise;
+  const renderTask = page.render(renderContext);
+  const abortListener = () => {
+    try {
+      renderTask.cancel();
+    } catch {
+      // ignore render cancel error
+    }
+  };
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      abortListener();
+    } else {
+      options.signal.addEventListener('abort', abortListener, { once: true });
+    }
+  }
+  try {
+    await renderTask.promise;
+  } finally {
+    options?.signal?.removeEventListener('abort', abortListener);
+  }
   return {
     width: Math.round(baseViewport.width),
     height: Math.round(baseViewport.height),

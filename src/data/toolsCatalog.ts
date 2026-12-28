@@ -534,7 +534,10 @@ export const PDF_TOOLS: StudioTool[] = [
     engineLabel: 'HTML DOM Parser + pdf-lib',
     outputExt: 'pdf',
     params: [
-      { key: 'htmlSource', label: 'HTML Code Input', type: 'textarea', defaultValue: '<h1>FileWorks Report</h1><p>Generated directly from semantic HTML markup into a high-precision vector PDF document.</p>' },
+      { key: 'inputMode', label: 'Source Input Mode', type: 'select', defaultValue: 'paste', options: [{ label: 'Upload File', value: 'file' }, { label: 'Paste / Write Code', value: 'paste' }] },
+      { key: 'pageSize', label: 'Page Size', type: 'select', defaultValue: 'A4', options: [{ label: 'A4 (210 × 297 mm)', value: 'A4' }, { label: 'US Letter (8.5 × 11 in)', value: 'Letter' }] },
+      { key: 'orientation', label: 'Orientation', type: 'select', defaultValue: 'portrait', options: [{ label: 'Portrait', value: 'portrait' }, { label: 'Landscape', value: 'landscape' }] },
+      { key: 'htmlSource', label: 'HTML Code Input', type: 'textarea', defaultValue: '<h1>FileWorks Report</h1><p>Generated directly from semantic HTML markup into a high-precision vector PDF document.</p>', placeholder: 'Paste full HTML markup here, or upload an .html file above...' },
     ],
   },
   {
@@ -565,7 +568,8 @@ export const PDF_TOOLS: StudioTool[] = [
     engineLabel: 'Marked AST + pdf-lib Typesetter',
     outputExt: 'pdf',
     params: [
-      { key: 'markdownText', label: 'Markdown Content', type: 'textarea', defaultValue: '# Technical Architecture Specification\n\n## 1. Executive Summary\n- Zero-latency local processing\n- Hybrid Gemini AI document intelligence\n- Full ISO PDF/A compliance' },
+      { key: 'inputMode', label: 'Source Input Mode', type: 'select', defaultValue: 'paste', options: [{ label: 'Upload File', value: 'file' }, { label: 'Paste / Write Code', value: 'paste' }] },
+      { key: 'markdownText', label: 'Markdown Content', type: 'textarea', defaultValue: '# Technical Architecture Specification\n\n## 1. Executive Summary\n- Zero-latency local processing\n- Hybrid Gemini AI document intelligence\n- Full ISO PDF/A compliance', placeholder: 'Paste Markdown text here, or upload a .md file above...' },
     ],
   },
   {
@@ -580,7 +584,8 @@ export const PDF_TOOLS: StudioTool[] = [
     engineLabel: 'pdf-lib Monospace/Serif Typesetter',
     outputExt: 'pdf',
     params: [
-      { key: 'plainText', label: 'Plain Text Content', type: 'textarea', defaultValue: 'FileWorks — Plain Text to PDF Document.\nAll line breaks, paragraphs, and typography settings are preserved.' },
+      { key: 'inputMode', label: 'Source Input Mode', type: 'select', defaultValue: 'paste', options: [{ label: 'Upload File', value: 'file' }, { label: 'Paste / Write Code', value: 'paste' }] },
+      { key: 'plainText', label: 'Plain Text Content', type: 'textarea', defaultValue: 'FileWorks — Plain Text to PDF Document.\nAll line breaks, paragraphs, and typography settings are preserved.', placeholder: 'Paste plain text here, or upload a .txt/.log file above...' },
       { key: 'fontSize', label: 'Font Size (pt)', type: 'range', defaultValue: 12, min: 8, max: 24, step: 1 },
     ],
   },
@@ -1293,6 +1298,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
       { key: 'width', label: 'Target Width (px)', type: 'number', defaultValue: 1280, min: 16, max: 7680 },
       { key: 'height', label: 'Target Height (px)', type: 'number', defaultValue: 720, min: 16, max: 4320 },
       { key: 'lockAspect', label: 'Maintain original aspect ratio', type: 'boolean', defaultValue: true },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -1311,6 +1317,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     params: [
       { key: 'scalePercent', label: 'Scale Percentage (%)', type: 'range', defaultValue: 50, min: 10, max: 200, step: 5 },
       { key: 'maxWidth', label: 'Max Width Cap (px)', type: 'number', defaultValue: 1080, min: 64, max: 4096 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -1329,6 +1336,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
       { key: 'customWidth', label: 'Custom Crop Width (px, when Custom)', type: 'number', defaultValue: 640, min: 16, max: 4096 },
       { key: 'customHeight', label: 'Custom Crop Height (px, when Custom)', type: 'number', defaultValue: 480, min: 16, max: 4096 },
       { key: 'zoomCrop', label: 'Center Crop Zoom (%)', type: 'range', defaultValue: 90, min: 40, max: 100, step: 5 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -1347,6 +1355,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
       { key: 'aspectRatio', label: 'Batch Target Aspect Ratio', type: 'select', defaultValue: '1:1', options: [{ label: 'Original Ratio', value: 'original' }, { label: '1:1 Square Avatar/Product', value: '1:1' }, { label: '16:9 Landscape', value: '16:9' }, { label: '4:5 Social Portrait', value: '4:5' }, { label: '9:16 Vertical Story', value: '9:16' }, { label: 'Custom Width × Height', value: 'custom' }] },
       { key: 'customWidth', label: 'Custom Crop Width (px, when Custom)', type: 'number', defaultValue: 600, min: 16, max: 4096 },
       { key: 'customHeight', label: 'Custom Crop Height (px, when Custom)', type: 'number', defaultValue: 600, min: 16, max: 4096 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -1365,6 +1374,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
       { key: 'customAngle', label: 'Custom Rotation Angle (° -360 to 360)', type: 'number', defaultValue: 45, min: -360, max: 360 },
       { key: 'flipH', label: 'Mirror Horizontally', type: 'boolean', defaultValue: false },
       { key: 'flipV', label: 'Mirror Vertically', type: 'boolean', defaultValue: false },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -1382,6 +1392,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
       { key: 'radius', label: 'Corner Radius (px)', type: 'range', defaultValue: 48, min: 4, max: 300, step: 4 },
       { key: 'borderWidth', label: 'Optional Frame Stroke (px)', type: 'range', defaultValue: 0, min: 0, max: 20, step: 1 },
       { key: 'borderColor', label: 'Frame Stroke Color', type: 'color', defaultValue: '#3B82F6' },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -1413,6 +1424,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     params: [
       { key: 'rows', label: 'Horizontal Rows', type: 'number', defaultValue: 2, min: 1, max: 6 },
       { key: 'cols', label: 'Vertical Columns', type: 'number', defaultValue: 2, min: 1, max: 6 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
 
@@ -1577,6 +1589,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     params: [
       { key: 'tolerance', label: 'Edge Feathering & Chroma Sensitivity', type: 'range', defaultValue: 32, min: 5, max: 90, step: 1 },
       { key: 'replacementBg', label: 'Background Fill', type: 'select', defaultValue: 'transparent', options: [{ label: 'Transparent Alpha (PNG)', value: 'transparent' }, { label: 'Pure Studio White (#FFFFFF)', value: '#FFFFFF' }, { label: 'Carbon Dark (#0F172A)', value: '#0F172A' }] },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -1593,6 +1606,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     params: [
       { key: 'brushSize', label: 'Eraser Brush Diameter (px)', type: 'range', defaultValue: 40, min: 5, max: 150, step: 5 },
       { key: 'feather', label: 'Brush Softness (%)', type: 'range', defaultValue: 50, min: 0, max: 100, step: 5 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -1610,6 +1624,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     params: [
       { key: 'healRadius', label: 'Inpaint Patch Radius (%)', type: 'range', defaultValue: 18, min: 5, max: 45, step: 1 },
       { key: 'targetDescription', label: 'Object to Erase (Optional AI Hint)', type: 'text', defaultValue: 'Remove central blemish / unwanted object seamlessly' },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -1627,6 +1642,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     params: [
       { key: 'scaleFactor', label: 'Upscale Factor', type: 'select', defaultValue: '2', options: [{ label: '2× Super Resolution', value: '2' }, { label: '4× Ultra HD Reconstruction', value: '4' }] },
       { key: 'faceEnhance', label: 'Detail & Edge Sharpening Strength (%)', type: 'range', defaultValue: 65, min: 10, max: 100, step: 5 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -1644,6 +1660,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     params: [
       { key: 'luminanceStrength', label: 'Luminance Noise Reduction (%)', type: 'range', defaultValue: 60, min: 10, max: 100, step: 5 },
       { key: 'preserveEdges', label: 'Edge Preservation Threshold', type: 'range', defaultValue: 75, min: 20, max: 100, step: 5 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -1660,6 +1677,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     usesWorker: true,
     params: [
       { key: 'warmth', label: 'Color Warmth & Vibrance (%)', type: 'range', defaultValue: 70, min: 20, max: 100, step: 5 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -1676,6 +1694,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     usesWorker: true,
     params: [
       { key: 'whitenStrength', label: 'Shadow Suppression & Paper Whitening (%)', type: 'range', defaultValue: 80, min: 20, max: 100, step: 5 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -1692,6 +1711,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     usesWorker: true,
     params: [
       { key: 'dehazeAmount', label: 'Atmospheric Dehaze Intensity (%)', type: 'range', defaultValue: 70, min: 15, max: 95, step: 5 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
 
@@ -1785,6 +1805,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
       { key: 'text', label: 'Watermark Text', type: 'text', defaultValue: '© FILEWORKS · DO NOT REPRODUCE' },
       { key: 'opacity', label: 'Watermark Opacity (%)', type: 'range', defaultValue: 45, min: 10, max: 100, step: 5 },
       { key: 'tiled', label: 'Repeat diagonal anti-theft grid', type: 'boolean', defaultValue: true },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
 
@@ -1990,6 +2011,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
     params: [
       { key: 'deviceStyle', label: 'Device Frame Style', type: 'select', defaultValue: 'phone-pro', options: [{ label: 'Modern Smartphone Bezel', value: 'phone-pro' }, { label: 'macOS / Studio Browser Window', value: 'browser-dark' }, { label: 'Minimal Floating Shadow Card', value: 'floating-card' }] },
       { key: 'padding', label: 'Backdrop Padding (px)', type: 'range', defaultValue: 64, min: 24, max: 140, step: 8 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -2039,6 +2061,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
       },
       { key: 'radius', label: 'Blur Radius / Intensity', type: 'range', defaultValue: 12, min: 1, max: 50, step: 1 },
       { key: 'angle', label: 'Motion Angle (°)', type: 'range', defaultValue: 35, min: 0, max: 360, step: 5 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -2068,6 +2091,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
       },
       { key: 'cellSize', label: 'Cell Size (px)', type: 'range', defaultValue: 18, min: 4, max: 64, step: 2 },
       { key: 'regionOnly', label: 'Apply to privacy region band (faces / license plates)', type: 'boolean', defaultValue: false },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -2099,6 +2123,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
         ],
       },
       { key: 'intensity', label: 'Shader Detail / Brush Radius', type: 'range', defaultValue: 55, min: 10, max: 100, step: 5 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -2122,6 +2147,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
       { key: 'whiteBalance', label: 'White Balance Temperature', type: 'range', defaultValue: 8, min: -100, max: 100, step: 2 },
       { key: 'vignette', label: 'Optical Vignette (%)', type: 'range', defaultValue: 20, min: 0, max: 100, step: 5 },
       { key: 'presetIndex', label: 'Active LUT Preset (1 to 312)', type: 'number', defaultValue: 1, min: 1, max: 312 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -2150,6 +2176,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
         ],
       },
       { key: 'amount', label: 'Distortion Amplitude (%)', type: 'range', defaultValue: 55, min: 5, max: 100, step: 5 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   // 7. Expanded Image Studio Tools (50-55)
@@ -2188,6 +2215,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
       },
       { key: 'headOffset', label: 'Vertical Head Framing Offset (%)', type: 'range', defaultValue: 0, min: -30, max: 30, step: 2, unit: '%' },
       { key: 'bgTint', label: 'Backdrop Clean Border Color', type: 'color', defaultValue: '#FFFFFF' },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -2213,6 +2241,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
         ],
       },
       { key: 'brandTag', label: 'Optional Corner Brand Watermark', type: 'text', defaultValue: '' },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -2232,6 +2261,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
       { key: 'highlightColor', label: 'Highlight Tone (Bright Luminance)', type: 'color', defaultValue: '#38BDF8' },
       { key: 'contrastBoost', label: 'Gradient Contrast Curve (%)', type: 'range', defaultValue: 25, min: 0, max: 80, step: 5 },
       { key: 'mixAmount', label: 'Duotone Blend Intensity (%)', type: 'range', defaultValue: 90, min: 20, max: 100, step: 5 },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   {
@@ -2310,6 +2340,7 @@ export const IMAGE_TOOLS: StudioTool[] = [
           { label: 'Half-Drop Brick Offset', value: 'half-drop' },
         ],
       },
+      { key: 'outputFormat', label: 'Output Format', type: 'select', defaultValue: 'auto', options: [{ label: 'Auto (Keep)', value: 'auto' }, { label: 'JPG', value: 'jpg' }, { label: 'PNG', value: 'png' }, { label: 'WebP', value: 'webp' }] },
     ],
   },
   // 8. Data, Art & Codes (56-60)

@@ -18,6 +18,7 @@ import {
   ZipBombBuildResult,
   ZipBombScanReport,
 } from '../utils/zipBombEngine';
+import { saveBytesNativelyOrDownload } from '../utils/nativeAndroidBridge';
 
 interface ZipBombCompressionToolProps {
   onNotify?: (msg: string) => void;
@@ -93,14 +94,17 @@ export const ZipBombCompressionTool: React.FC<ZipBombCompressionToolProps> = mem
       if (isGuestMode && onRequireLogin && !onRequireLogin('download compression test archive')) {
         return;
       }
-      const blob = new Blob([builtResult.zipBytes.buffer as ArrayBuffer], { type: 'application/zip' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = builtResult.fileName;
-      a.click();
-      URL.revokeObjectURL(url);
-      onNotify?.(`Downloaded ${builtResult.fileName}`);
+      void saveBytesNativelyOrDownload(
+        builtResult.fileName,
+        'application/zip',
+        builtResult.zipBytes
+      ).then((outcome) => {
+        if (outcome.ok && outcome.mode === 'android-downloads' && outcome.savedLocation) {
+          onNotify?.(`Saved ${builtResult.fileName} to ${outcome.savedLocation}`);
+        } else {
+          onNotify?.(`Downloaded ${builtResult.fileName}`);
+        }
+      });
     }, [builtResult, isGuestMode, onRequireLogin, onNotify]);
 
     const handleScanUploadedZip = useCallback(

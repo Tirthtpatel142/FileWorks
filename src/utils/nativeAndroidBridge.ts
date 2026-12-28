@@ -71,6 +71,22 @@ export function syncNativeSystemBars(isDark: boolean): void {
   }
 }
 
+export function sanitizeDownloadFilename(rawName: string, fallbackName = 'fileworks_output'): string {
+  const cleaned = String(rawName || '')
+    .replace(/[/\\:*?"<>|\x00-\x1f]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[._]+/, '');
+  if (!cleaned) return fallbackName;
+  if (cleaned.length <= 160) return cleaned;
+  const dotIdx = cleaned.lastIndexOf('.');
+  if (dotIdx > 0 && cleaned.length - dotIdx <= 12) {
+    const ext = cleaned.slice(dotIdx);
+    return `${cleaned.slice(0, 160 - ext.length)}${ext}`;
+  }
+  return cleaned.slice(0, 160);
+}
+
 const CHUNKED_DOWNLOAD_THRESHOLD_BYTES = 3 * 1024 * 1024;
 const RAW_CHUNK_SIZE_BYTES = 768 * 1024; // Divisible by 3 for clean unpadded intermediate Base64 chunks
 
@@ -79,6 +95,7 @@ export async function saveBytesNativelyOrDownload(
   mimeType: string,
   bytes: Uint8Array
 ): Promise<{ ok: boolean; savedLocation?: string; mode: 'android-downloads' | 'web-download' }> {
+  const safeFileName = sanitizeDownloadFilename(fileName);
   const bridge = getBridge();
   if (
     bridge &&
@@ -107,13 +124,13 @@ export async function saveBytesNativelyOrDownload(
         }
         if (allOk) {
           const finalParsed = JSON.parse(
-            bridge.finishSaveDownload(transferId, fileName, mimeType) || '{}'
+            bridge.finishSaveDownload(transferId, safeFileName, mimeType) || '{}'
           ) as { ok?: boolean; location?: string };
           if (finalParsed.ok) {
             triggerNativeHaptic('success');
             return {
               ok: true,
-              savedLocation: finalParsed.location || `Downloads/FileWorks/${fileName}`,
+              savedLocation: finalParsed.location || `Downloads/FileWorks/${safeFileName}`,
               mode: 'android-downloads',
             };
           }
@@ -127,13 +144,13 @@ export async function saveBytesNativelyOrDownload(
   if (bridge?.saveToDownloads) {
     try {
       const b64 = uint8ArrayToBase64(bytes);
-      const rawRes = bridge.saveToDownloads(b64, fileName, mimeType);
+      const rawRes = bridge.saveToDownloads(b64, safeFileName, mimeType);
       const parsed = JSON.parse(rawRes || '{}') as { ok?: boolean; location?: string };
       if (parsed.ok) {
         triggerNativeHaptic('success');
         return {
           ok: true,
-          savedLocation: parsed.location || `Downloads/FileWorks/${fileName}`,
+          savedLocation: parsed.location || `Downloads/FileWorks/${safeFileName}`,
           mode: 'android-downloads',
         };
       }
@@ -146,7 +163,7 @@ export async function saveBytesNativelyOrDownload(
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = fileName;
+  a.download = safeFileName;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -160,11 +177,12 @@ export async function shareFileNativelyOrWeb(
   bytes: Uint8Array,
   shareText: string
 ): Promise<'native-android' | 'web-files' | 'web-text' | 'unsupported' | 'aborted'> {
+  const safeFileName = sanitizeDownloadFilename(fileName);
   const bridge = getBridge();
   if (bridge?.shareFile) {
     try {
       const b64 = uint8ArrayToBase64(bytes);
-      const rawRes = bridge.shareFile(b64, fileName, mimeType);
+      const rawRes = bridge.shareFile(b64, safeFileName, mimeType);
       const parsed = JSON.parse(rawRes || '{}') as { ok?: boolean };
       if (parsed.ok) {
         triggerNativeHaptic('tap');
@@ -176,20 +194,20 @@ export async function shareFileNativelyOrWeb(
   }
 
   try {
-    const file = new File([bytes as unknown as BlobPart], fileName, { type: mimeType });
+    const file = new File([bytes as unknown as BlobPart], safeFileName, { type: mimeType });
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       const canShareFiles =
         typeof navigator.canShare === 'function' ? navigator.canShare({ files: [file] }) : false;
       if (canShareFiles) {
         await navigator.share({
           files: [file],
-          title: `FileWorks — ${fileName}`,
+          title: `FileWorks — ${safeFileName}`,
           text: shareText,
         });
         return 'web-files';
       }
       await navigator.share({
-        title: `FileWorks — ${fileName}`,
+        title: `FileWorks — ${safeFileName}`,
         text: shareText,
       });
       return 'web-text';
