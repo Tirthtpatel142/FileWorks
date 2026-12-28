@@ -21,6 +21,7 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
+  ExternalLink,
 } from 'lucide-react';
 import { StudioTool } from '../data/toolsCatalog';
 import { AnimatedCircularIcon } from './AnimatedMotion';
@@ -63,6 +64,9 @@ import {
   convertTypographyAndCssUnits,
   TypographyUnit,
   calculateBandwidthTransferTime,
+  parseCoinbaseExchangeRatesPayload,
+  parseUsdRatesMapPayload,
+  mergeIntradayAndReferenceFxRates,
   translateTextBinaryHexOctal,
   ByteCodeFormat,
   ByteTranslateMode,
@@ -101,7 +105,7 @@ interface CurrencyMeta {
 
 export const OFFLINE_CURRENCIES: CurrencyMeta[] = [
   { code: 'USD', name: 'US Dollar', symbol: '$', ratePerUsd: 1.0 },
-  { code: 'INR', name: 'Indian Rupee', symbol: '₹', ratePerUsd: 94.26 },
+  { code: 'INR', name: 'Indian Rupee', symbol: '₹', ratePerUsd: 93.41 },
   { code: 'EUR', name: 'Euro', symbol: '€', ratePerUsd: 0.92 },
   { code: 'GBP', name: 'British Pound', symbol: '£', ratePerUsd: 0.79 },
   { code: 'JPY', name: 'Japanese Yen', symbol: '¥', ratePerUsd: 154.5 },
@@ -208,7 +212,7 @@ function getDefaultToolState(toolId: string): Record<string, any> {
         fromCurrency: 'USD',
         toCurrency: 'INR',
         useCustomRate: false,
-        customRate: 94.26,
+        customRate: 93.41,
         showSymbols: true,
       };
     case 'extra-6-percentage-change':
@@ -541,6 +545,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
   const initialFx = useMemo<{
     rates: Record<string, number>;
     source: 'live-market' | 'cached' | 'baseline-fallback';
+    providerLabel: string;
     syncTime: string;
   }>(() => {
     const baseMap: Record<string, number> = {};
@@ -555,6 +560,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
           return {
             rates: { ...baseMap, ...parsed.rates, USD: 1.0 },
             source: 'cached',
+            providerLabel: String(parsed.providerLabel || 'Offline Cached'),
             syncTime: String(parsed.syncTime || 'Cached'),
           };
         }
@@ -565,15 +571,17 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
     return {
       rates: baseMap,
       source: 'baseline-fallback',
+      providerLabel: 'Offline Baseline',
       syncTime: 'Not synced',
     };
   }, []);
 
-  // Live Currency Exchange Rate State (#5 — Auto-updates on mount and every 60s via live HTTPS providers)
+  // Live Currency Exchange Rate State (#5 — Coinbase Intraday Spot + 150+ Multi-Provider Daily Feeds)
   const [liveUsdRates, setLiveUsdRates] = useState<Record<string, number>>(initialFx.rates);
   const [rateSource, setRateSource] = useState<'live-market' | 'cached' | 'baseline-fallback'>(
     initialFx.source
   );
+  const [fxProviderLabel, setFxProviderLabel] = useState<string>(initialFx.providerLabel);
   const [lastRateSyncTime, setLastRateSyncTime] = useState<string>(initialFx.syncTime);
   const [isSyncingRates, setIsSyncingRates] = useState<boolean>(false);
   const [currencyFilter, setCurrencyFilter] = useState<string>('');
@@ -631,64 +639,65 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
     }
     setIsSyncingRates(true);
 
-    const providers: Array<() => Promise<Record<string, number>>> = [
-      async () => {
-        const d = await fetchWithTimeout(
-          'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json'
-        );
-        const usd = d?.usd;
-        if (!usd || typeof usd !== 'object') throw new Error('Invalid jsdelivr FX payload');
-        const out: Record<string, number> = {};
-        for (const [k, v] of Object.entries(usd)) {
-          if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k.toUpperCase()] = v;
-        }
-        return out;
-      },
-      async () => {
-        const d = await fetchWithTimeout('https://latest.currency-api.pages.dev/v1/currencies/usd.json');
-        const usd = d?.usd;
-        if (!usd || typeof usd !== 'object') throw new Error('Invalid pages.dev FX payload');
-        const out: Record<string, number> = {};
-        for (const [k, v] of Object.entries(usd)) {
-          if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k.toUpperCase()] = v;
-        }
-        return out;
-      },
-      async () => {
-        const d = await fetchWithTimeout('https://open.er-api.com/v6/latest/USD');
-        if (!d?.rates || typeof d.rates !== 'object') throw new Error('Invalid ER-API payload');
-        return d.rates as Record<string, number>;
-      },
-      async () => {
-        const d = await fetchWithTimeout('https://api.frankfurter.app/latest?from=USD');
-        if (!d?.rates || typeof d.rates !== 'object') throw new Error('Invalid Frankfurter payload');
-        return d.rates as Record<string, number>;
-      },
+    const loadCoinbaseIntraday = async (): Promise<Record<string, number>> => {
+      const json = await fetchWithTimeout('https://api.coinbase.com/v2/exchange-rates?currency=USD', 4500);
+      const parsed = parseCoinbaseExchangeRatesPayload(json);
+      if (Object.keys(parsed).length < 10) throw new Error('Invalid Coinbase FX payload');
+      return parsed;
+    };
+
+    const dailyRefUrls = [
+      'https://open-rates.currencyfreaks.com/rates',
+      'https://open.er-api.com/v6/latest/USD',
+      'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json',
+      'https://api.frankfurter.dev/v1/latest?base=USD',
     ];
 
-    for (const loadProvider of providers) {
-      try {
-        const fetched = await loadProvider();
-        if (fetched && Object.keys(fetched).length >= 15) {
-          const syncTime = new Date().toTimeString().slice(0, 8);
-          setLiveUsdRates((prev) => {
-            const next = { ...prev, ...fetched, USD: 1.0 };
-            try {
-              window.localStorage.setItem(FX_CACHE_KEY, JSON.stringify({ rates: next, syncTime }));
-            } catch {}
-            return next;
-          });
-          setRateSource('live-market');
-          setLastRateSyncTime(syncTime);
-          setIsSyncingRates(false);
-          return;
+    const loadFirstReferenceFeed = async (): Promise<Record<string, number>> => {
+      for (const u of dailyRefUrls) {
+        try {
+          const json = await fetchWithTimeout(u, 4500);
+          const parsed = parseUsdRatesMapPayload(json);
+          if (Object.keys(parsed).length >= 15) return parsed;
+        } catch {
+          // Try next daily reference feed
         }
-      } catch {
-        // Try next public CORS FX endpoint
       }
-    }
+      return {};
+    };
 
-    setIsSyncingRates(false);
+    try {
+      const [cbResult, dailyResult] = await Promise.allSettled([
+        loadCoinbaseIntraday(),
+        loadFirstReferenceFeed(),
+      ]);
+      const coinbaseRates = cbResult.status === 'fulfilled' ? cbResult.value : {};
+      const dailyRefRates = dailyResult.status === 'fulfilled' ? dailyResult.value : {};
+      const hasCoinbase = Object.keys(coinbaseRates).length >= 10;
+      const hasDaily = Object.keys(dailyRefRates).length >= 15;
+
+      if (hasCoinbase || hasDaily) {
+        const syncTime = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        const nextLabel = hasCoinbase ? 'Live Spot Feed (Coinbase FX)' : 'Daily Reference Rate';
+        setLiveUsdRates((prev) => {
+          const next = mergeIntradayAndReferenceFxRates(prev, dailyRefRates, coinbaseRates);
+          try {
+            window.localStorage.setItem(
+              FX_CACHE_KEY,
+              JSON.stringify({ rates: next, syncTime, providerLabel: nextLabel })
+            );
+          } catch {
+            // ignore storage errors
+          }
+          return next;
+        });
+        setRateSource('live-market');
+        setFxProviderLabel(nextLabel);
+        setLastRateSyncTime(syncTime);
+      }
+    } finally {
+      setIsSyncingRates(false);
+    }
   };
 
   useEffect(() => {
@@ -1625,9 +1634,9 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                 />
                 <span>
                   {rateSource === 'live-market'
-                    ? 'Live Market Rate: '
+                    ? 'Live Spot Rate: '
                     : rateSource === 'cached'
-                    ? 'Cached Market Rate: '
+                    ? 'Offline Cached Rate: '
                     : 'Offline Baseline Rate: '}
                   <strong>
                     1 {fromCode} = {showSymbols ? toMeta.symbol : ''}
@@ -1636,21 +1645,31 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                   (Inverse: 1 {toCode} = {showSymbols ? fromMeta.symbol : ''}
                   {formatCleanNumber(inverseRate, 4)} {fromCode}) ·{' '}
                   {rateSource === 'live-market'
-                    ? 'Live Market Feed'
+                    ? `${fxProviderLabel} · Updated ${lastRateSyncTime}`
                     : rateSource === 'cached'
-                    ? 'Saved Local Cache'
-                    : 'Offline Baseline (Connect for Live Sync)'}{' '}
-                  ({lastRateSyncTime})
+                    ? `Offline Cached (${lastRateSyncTime})`
+                    : 'Offline Baseline (Connect for Live Sync)'}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => fetchLiveCurrencyRates(true)}
-                disabled={isSyncingRates}
-                className="px-2.5 py-1 text-xs font-semibold bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 rounded-md hover:bg-emerald-100/60 dark:hover:bg-slate-800 transition-colors shrink-0"
-              >
-                {isSyncingRates ? 'Syncing Rates...' : 'Refresh Live Rates'}
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <a
+                  href={`https://www.google.com/search?q=1+${encodeURIComponent(fromCode)}+to+${encodeURIComponent(toCode)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:underline inline-flex items-center gap-1"
+                >
+                  <span>Verify Live on Google</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => fetchLiveCurrencyRates(true)}
+                  disabled={isSyncingRates}
+                  className="px-2.5 py-1 text-xs font-semibold bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 rounded-md hover:bg-emerald-100/60 dark:hover:bg-slate-800 transition-colors shrink-0"
+                >
+                  {isSyncingRates ? 'Syncing Rates...' : 'Refresh Live Rates'}
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

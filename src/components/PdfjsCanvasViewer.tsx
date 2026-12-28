@@ -9,9 +9,12 @@ import {
   RotateCcw,
   Undo2,
   Eye,
+  EyeOff,
+  Lock,
 } from 'lucide-react';
 import type { PdfVisualSheetMeta } from '../utils/pdfEngine';
 import {
+  classifyPdfPasswordError,
   renderPdfPageToCanvas,
   renderPdfThumbnailStrip,
 } from '../utils/pdfjsHelper';
@@ -108,6 +111,318 @@ export interface PdfDrawStroke {
   points: Array<{ x: number; y: number }>; // normalized 0..1 coordinates
 }
 
+export const PdfPasswordUnlockCard: React.FC<{
+  status: 'need' | 'incorrect';
+  onSubmit: (password: string) => void;
+  busy?: boolean;
+}> = ({ status, onSubmit, busy = false }) => {
+  const [pw, setPw] = useState('');
+  const [showPw, setShowPw] = useState(false);
+
+  return (
+    <div
+      data-testid="pdf-password-unlock-card"
+      className="w-full max-w-sm mx-auto my-4 p-5 rounded-2xl glass-card border border-slate-300/80 dark:border-slate-700/80 shadow-xl space-y-3.5 text-center"
+    >
+      <div className="w-11 h-11 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+        <Lock className="w-5 h-5" />
+      </div>
+      <div className="space-y-1">
+        <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+          This PDF is password-protected
+        </h4>
+        <p className="text-xs text-slate-600 dark:text-slate-400">
+          Enter the password to unlock and preview pages.
+        </p>
+      </div>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!busy) onSubmit(pw);
+        }}
+        className="space-y-2.5 text-left"
+      >
+        <div className="relative">
+          <input
+            type={showPw ? 'text' : 'password'}
+            value={pw}
+            onChange={(e) => setPw(e.target.value)}
+            placeholder="Enter PDF password..."
+            aria-label="PDF document password"
+            data-testid="pdf-password-input"
+            autoFocus
+            className="w-full glass-well rounded-xl pl-3 pr-9 py-2 text-xs font-mono text-slate-900 dark:text-slate-100 border border-slate-300/80 dark:border-slate-700/80 focus:outline-none focus:ring-2 focus:ring-blue-500/45"
+          />
+          <button
+            type="button"
+            onClick={() => setShowPw((v) => !v)}
+            aria-label={showPw ? 'Hide password' : 'Show password'}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5"
+          >
+            {showPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+        {status === 'incorrect' && (
+          <div
+            role="alert"
+            data-testid="pdf-password-error"
+            className="text-[11px] font-medium text-rose-600 dark:text-rose-400"
+          >
+            Incorrect password. Please try again.
+          </div>
+        )}
+        <button
+          type="submit"
+          disabled={busy || pw.length === 0}
+          data-testid="pdf-password-unlock-button"
+          className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-white btn-accent-blue disabled:opacity-50 transition-all"
+        >
+          {busy ? 'Unlocking...' : 'Unlock Preview'}
+        </button>
+      </form>
+    </div>
+  );
+};
+
+const PdfVisualOverlayGuides: React.FC<{
+  visualMeta?: PdfVisualSheetMeta;
+  pageNum: number;
+  numPages: number;
+  interactiveMode?: 'none' | 'gui-place' | 'draw' | 'crop';
+  onChangeCropMargins?: (margins: { top: number; right: number; bottom: number; left: number }) => void;
+  cropDragRef?: React.MutableRefObject<{ startX: number; startY: number; active: boolean } | null>;
+}> = ({ visualMeta, pageNum, numPages, interactiveMode = 'none', onChangeCropMargins, cropDragRef }) => {
+  if (!visualMeta) return null;
+  return (
+    <>
+      {visualMeta.backgroundTint && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            backgroundColor: visualMeta.backgroundTint.color,
+            opacity: visualMeta.backgroundTint.opacity,
+          }}
+        />
+      )}
+
+      {visualMeta.cropMargins && (
+        <div
+          aria-hidden={interactiveMode !== 'crop'}
+          data-swipe-ignore={interactiveMode === 'crop' ? 'true' : undefined}
+          onPointerDown={(e) => {
+            if (interactiveMode !== 'crop' || !onChangeCropMargins || !cropDragRef) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            const parent = e.currentTarget.parentElement;
+            if (!parent) return;
+            const rect = parent.getBoundingClientRect();
+            const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+            const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+            cropDragRef.current = { startX: nx, startY: ny, active: true };
+          }}
+          onPointerMove={(e) => {
+            if (interactiveMode !== 'crop' || !cropDragRef?.current?.active || !onChangeCropMargins) return;
+            const parent = e.currentTarget.parentElement;
+            if (!parent) return;
+            const rect = parent.getBoundingClientRect();
+            const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+            const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+            const x0 = Math.min(cropDragRef.current.startX, nx);
+            const x1 = Math.max(cropDragRef.current.startX, nx);
+            const y0 = Math.min(cropDragRef.current.startY, ny);
+            const y1 = Math.max(cropDragRef.current.startY, ny);
+            if (x1 - x0 < 0.05 || y1 - y0 < 0.05) return;
+            onChangeCropMargins({
+              top: Math.round(Math.min(150, y0 * 400)),
+              bottom: Math.round(Math.min(150, (1 - y1) * 400)),
+              left: Math.round(Math.min(150, x0 * 400)),
+              right: Math.round(Math.min(150, (1 - x1) * 400)),
+            });
+          }}
+          onPointerUp={() => {
+            if (cropDragRef) cropDragRef.current = null;
+          }}
+          onPointerCancel={() => {
+            if (cropDragRef) cropDragRef.current = null;
+          }}
+          style={{
+            top: `${Math.min(37.5, visualMeta.cropMargins.top * 0.25)}%`,
+            right: `${Math.min(37.5, visualMeta.cropMargins.right * 0.25)}%`,
+            bottom: `${Math.min(37.5, visualMeta.cropMargins.bottom * 0.25)}%`,
+            left: `${Math.min(37.5, visualMeta.cropMargins.left * 0.25)}%`,
+            boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.35)',
+            touchAction: interactiveMode === 'crop' ? 'none' : undefined,
+          }}
+          className={`absolute border-2 border-dashed border-blue-500 ${
+            interactiveMode === 'crop' ? 'cursor-crosshair z-20' : 'pointer-events-none'
+          }`}
+        >
+          {interactiveMode === 'crop' && (
+            <span className="pointer-events-none absolute top-1 left-1 px-1.5 py-0.5 rounded bg-blue-600/90 text-white text-[9px] font-mono">
+              Drag inside to crop
+            </span>
+          )}
+        </div>
+      )}
+
+      {visualMeta.trimCutMode && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-2 border-2 border-dashed border-rose-500/80 rounded-xs"
+        >
+          <span className="absolute -top-2.5 left-2 bg-rose-600 text-white text-[9px] font-mono px-1.5 py-0.2 rounded-xs">
+            TRIM / SPLIT AXIS ({visualMeta.trimCutMode})
+          </span>
+        </div>
+      )}
+
+      {visualMeta.nUpGrid && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-2 grid gap-1.5"
+          style={{
+            gridTemplateColumns: `repeat(${visualMeta.nUpGrid.cols}, minmax(0, 1fr))`,
+            gridTemplateRows: `repeat(${visualMeta.nUpGrid.rows}, minmax(0, 1fr))`,
+          }}
+        >
+          {Array.from({
+            length: visualMeta.nUpGrid.cols * visualMeta.nUpGrid.rows,
+          }).map((_, i) => (
+            <div
+              key={i}
+              className="rounded border border-blue-500/70 bg-blue-500/10 flex items-center justify-center text-[10px] font-mono font-bold text-blue-700"
+            >
+              Slot {i + 1}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {visualMeta.bookletSpread?.drawFoldGuide && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-1/2 border-l-2 border-dashed border-indigo-500"
+        />
+      )}
+
+      {visualMeta.watermark && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden"
+          style={{ opacity: visualMeta.watermark.opacity }}
+        >
+          <span
+            className="font-bold tracking-wider uppercase whitespace-nowrap"
+            style={{
+              color: visualMeta.watermark.color,
+              fontSize: `${Math.max(12, Math.round(visualMeta.watermark.fontSize * 0.55))}px`,
+              transform: `rotate(${visualMeta.watermark.rotation}deg)`,
+            }}
+          >
+            {visualMeta.watermark.text}
+          </span>
+        </div>
+      )}
+
+      {visualMeta.headerFooter && (
+        <>
+          {visualMeta.headerFooter.headerText && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-2 inset-x-4 text-center text-[10px] font-mono font-semibold text-blue-700 bg-blue-50/85 px-2 py-0.5 rounded truncate"
+            >
+              {visualMeta.headerFooter.headerText}
+            </div>
+          )}
+          {visualMeta.headerFooter.footerText && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-2 inset-x-4 text-center text-[10px] font-mono font-semibold text-blue-700 bg-blue-50/85 px-2 py-0.5 rounded truncate"
+            >
+              {visualMeta.headerFooter.footerText}
+            </div>
+          )}
+        </>
+      )}
+
+      {visualMeta.pageNumbering && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-2 inset-x-4 text-center text-[10px] font-mono font-bold text-indigo-700"
+        >
+          Page {pageNum + visualMeta.pageNumbering.startNumber - 1} of {numPages}
+        </div>
+      )}
+
+      {visualMeta.batesStamp && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute text-[10px] font-mono font-bold text-rose-700 bg-rose-50/90 px-1.5 py-0.5 rounded border border-rose-300 ${
+            visualMeta.batesStamp.position === 'bottom-left'
+              ? 'bottom-2 left-3'
+              : visualMeta.batesStamp.position === 'top-right'
+              ? 'top-2 right-3'
+              : visualMeta.batesStamp.position === 'top-left'
+              ? 'top-2 left-3'
+              : 'bottom-2 right-3'
+          }`}
+        >
+          {visualMeta.batesStamp.prefix}
+          {String(visualMeta.batesStamp.startNumber + pageNum - 1).padStart(
+            visualMeta.batesStamp.digits,
+            '0'
+          )}
+        </div>
+      )}
+
+      {visualMeta.signature && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute px-2.5 py-1.5 rounded border-2 border-blue-600/80 bg-blue-50/95 text-[9px] font-mono text-blue-900 shadow-sm max-w-[200px] ${
+            visualMeta.signature.position === 'bottom-left'
+              ? 'bottom-4 left-4'
+              : visualMeta.signature.position === 'top-right'
+              ? 'top-4 right-4'
+              : 'bottom-4 right-4'
+          }`}
+        >
+          <div className="font-bold truncate">Signed: {visualMeta.signature.signerName}</div>
+          {visualMeta.signature.signatureDataUrl && (
+            <img
+              src={visualMeta.signature.signatureDataUrl}
+              alt="Handwritten signature"
+              className="h-6 max-w-full object-contain my-0.5"
+            />
+          )}
+          <div className="opacity-80 truncate">{visualMeta.signature.reason}</div>
+        </div>
+      )}
+
+      {visualMeta.stampBadge && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-3 right-3 px-2 py-1 rounded border-2 border-amber-500 bg-amber-50/90 text-[9px] font-mono font-extrabold text-amber-800 shadow-sm"
+        >
+          {visualMeta.stampBadge.label}
+        </div>
+      )}
+
+      {visualMeta.guiCallout && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute px-2 py-1 rounded bg-blue-600/90 text-white text-[10px] font-semibold shadow"
+          style={{
+            left: `${Math.min(82, Math.max(4, (visualMeta.guiCallout.x / 595) * 100))}%`,
+            top: `${Math.min(88, Math.max(4, ((842 - visualMeta.guiCallout.y) / 842) * 100))}%`,
+          }}
+        >
+          {visualMeta.guiCallout.text}
+        </div>
+      )}
+    </>
+  );
+};
+
 interface PdfjsCanvasViewerProps {
   pdfBytes: Uint8Array;
   fileName: string;
@@ -134,6 +449,9 @@ interface PdfjsCanvasViewerProps {
   onCopyText?: (text: string) => void;
   copiedText?: boolean;
   fullHeight?: boolean;
+  initialPassword?: string;
+  onPasswordUnlocked?: (password: string) => void;
+  onNumPagesLoaded?: (numPages: number) => void;
 }
 
 export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
@@ -163,15 +481,21 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
     onCopyText,
     copiedText = false,
     fullHeight = false,
+    initialPassword,
+    onPasswordUnlocked,
+    onNumPagesLoaded,
   }) => {
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const overlaySvgRef = useRef<SVGSVGElement>(null);
     const [numPages, setNumPages] = useState<number>(1);
     const [pageNum, setPageNum] = useState<number>(1);
-    const [zoomMode, setZoomMode] = useState<'fit' | 100 | 150>('fit');
+    const [zoomMode, setZoomMode] = useState<'fit' | 100 | 150 | 200>('fit');
     const [rendering, setRendering] = useState<boolean>(true);
     const [renderError, setRenderError] = useState<string | null>(null);
+    const [passwordState, setPasswordState] = useState<'need' | 'incorrect' | null>(null);
+    const [activePassword, setActivePassword] = useState<string | undefined>(initialPassword);
+    const lastBytesFpRef = useRef<string>('');
     const [canvasCssDims, setCanvasCssDims] = useState<{ w: number; h: number }>({ w: 420, h: 594 });
     const [activeSubTab, setActiveSubTab] = useState<'canvas' | 'text'>('canvas');
     const [thumbs, setThumbs] = useState<Array<{ pageNumber: number; dataUrl: string }>>([]);
@@ -199,27 +523,51 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
 
     // Load PDF document via shared LRU cache whenever bytes reference changes
     useEffect(() => {
+      const fp = computePdfFingerprint(pdfBytes);
+      if (lastBytesFpRef.current !== fp) {
+        lastBytesFpRef.current = fp;
+        setActivePassword(initialPassword);
+        setPasswordState(null);
+        setPageNum(1);
+        setActiveSubTab('canvas');
+      } else if (initialPassword && initialPassword !== activePassword) {
+        setActivePassword(initialPassword);
+      }
+    }, [pdfBytes, initialPassword]);
+
+    useEffect(() => {
       let cancelled = false;
       setRenderError(null);
-      setPageNum(1);
-      setActiveSubTab('canvas');
 
       const fp = computePdfFingerprint(pdfBytes);
-      if (docRef.current?.fingerprint !== fp) {
+      if (!docRef.current?.fingerprint?.startsWith(fp)) {
+        docRef.current = null;
         setRendering(true);
       }
 
       const loadDoc = async () => {
         try {
-          const loaded = await getCachedPdfDocument(pdfBytes);
+          const loaded = await getCachedPdfDocument(pdfBytes, activePassword);
           if (cancelled) return;
           docRef.current = loaded;
-          setNumPages(Math.max(1, loaded.doc.numPages || 1));
-        } catch (err: any) {
-          if (!cancelled) {
-            setRenderError(err?.message || 'Unable to render this PDF.');
-            setRendering(false);
+          setPasswordState(null);
+          const count = Math.max(1, loaded.doc.numPages || 1);
+          setNumPages(count);
+          onNumPagesLoaded?.(count);
+          if (activePassword) {
+            onPasswordUnlocked?.(activePassword);
           }
+        } catch (err: any) {
+          if (cancelled) return;
+          const pwKind = classifyPdfPasswordError(err);
+          if (pwKind) {
+            docRef.current = null;
+            setPasswordState(pwKind);
+            setRendering(false);
+            return;
+          }
+          setRenderError(err?.message || 'Unable to render this PDF.');
+          setRendering(false);
         }
       };
 
@@ -227,7 +575,7 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
       return () => {
         cancelled = true;
       };
-    }, [pdfBytes]);
+    }, [pdfBytes, activePassword]);
 
     // Cancel any in-flight canvas render task on unmount (doc proxy lifecycle managed by LRU cache)
     useEffect(() => {
@@ -264,13 +612,13 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
 
         const vp1 = page.getViewport({ scale: 1 });
         const fitScale = Math.min(1.55, Math.max(0.45, containerW / Math.max(1, vp1.width)));
-        const scale = zoomMode === 'fit' ? fitScale : zoomMode === 150 ? 1.5 : 1.0;
+        const scale = zoomMode === 'fit' ? fitScale : zoomMode / 100;
         const targetCssW = Math.round(vp1.width * scale);
         const widthBucket = Math.max(160, Math.round(targetCssW / 40) * 40);
         const rotKey = 0;
 
         const cached = getCachedPageRender(entry.fingerprint, safePage, widthBucket, rotKey);
-        if (cached && zoomMode !== 150 && !fullHeight) {
+        if (cached && zoomMode !== 150 && zoomMode !== 200 && !fullHeight) {
           const cachedImg = new Image();
           cachedImg.onload = () => {
             if (ctrl.signal.aborted || !canvasRef.current) return;
@@ -300,7 +648,7 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
         });
         if (ctrl.signal.aborted) return;
 
-        if (!fullHeight && zoomMode !== 150) {
+        if (!fullHeight && zoomMode !== 150 && zoomMode !== 200) {
           try {
             setCachedPageRender(entry.fingerprint, safePage, widthBucket, rotKey, {
               dataUrl: canvas.toDataURL('image/png'),
@@ -321,7 +669,7 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
           setRendering(false);
         }
       }
-    }, [numPages, pageNum, zoomMode, activeSubTab, pdfBytes, fullHeight]);
+    }, [numPages, pageNum, zoomMode, activeSubTab, pdfBytes, fullHeight, activePassword, passwordState]);
 
     useEffect(() => {
       void renderActivePage();
@@ -334,13 +682,13 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
         return;
       }
       let cancelled = false;
-      void renderPdfThumbnailStrip(pdfBytes, 16, 76).then((items) => {
+      void renderPdfThumbnailStrip(pdfBytes, 16, 76, activePassword).then((items) => {
         if (!cancelled) setThumbs(items);
       });
       return () => {
         cancelled = true;
       };
-    }, [pdfBytes, showThumbnailStrip]);
+    }, [pdfBytes, showThumbnailStrip, activePassword, passwordState]);
 
     const getNormalizedPoint = (e: React.PointerEvent): { x: number; y: number } => {
       const target = overlaySvgRef.current || canvasRef.current;
@@ -430,9 +778,27 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
-              <span className="text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-200 px-1">
-                {pageNum} / {numPages}
-              </span>
+              {numPages > 1 ? (
+                <div className="flex items-center gap-1 px-0.5 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                  <input
+                    type="number"
+                    min={1}
+                    max={numPages}
+                    value={pageNum}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (Number.isFinite(v) && v >= 1) changePage(v);
+                    }}
+                    aria-label="Jump to PDF page"
+                    className="w-10 rounded-md glass-card px-1 py-0.5 text-center text-[11px] font-mono border border-slate-300/70 dark:border-slate-700/70"
+                  />
+                  <span>/ {numPages}</span>
+                </div>
+              ) : (
+                <span className="text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-200 px-1">
+                  {pageNum} / {numPages}
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => changePage(pageNum + 1)}
@@ -448,7 +814,7 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
           <div className="flex flex-wrap items-center gap-1.5">
             {/* Zoom Mode */}
             <div className="flex items-center gap-0.5 p-0.5 glass-card rounded-full border border-slate-200/70 dark:border-slate-800/70 text-[10px] font-mono">
-              {(['fit', 100, 150] as const).map((z) => (
+              {(['fit', 100, 150, 200] as const).map((z) => (
                 <button
                   key={String(z)}
                   type="button"
@@ -590,7 +956,16 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
               fullHeight ? 'flex-1 min-h-0' : 'max-h-[44dvh] md:max-h-[54dvh]'
             }`}
           >
-            {renderError ? (
+            {passwordState ? (
+              <PdfPasswordUnlockCard
+                status={passwordState}
+                busy={rendering}
+                onSubmit={(pw) => {
+                  setRendering(true);
+                  setActivePassword(pw);
+                }}
+              />
+            ) : renderError ? (
               <div className="p-6 text-center text-xs text-rose-500 font-mono">{renderError}</div>
             ) : (
               <div
@@ -599,218 +974,19 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
                   transform: rotDeg !== 0 ? `rotate(${rotDeg}deg)` : undefined,
                 }}
               >
-                <canvas ref={canvasRef} className="block max-w-full h-auto" />
+                <canvas
+                  ref={canvasRef}
+                  className={`block h-auto ${zoomMode === 'fit' ? 'max-w-full' : ''}`}
+                />
 
-                {/* Live Visual Guides Layered Cleanly Over the Real Rendered PDF Page */}
-                {visualMeta?.backgroundTint && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0"
-                    style={{
-                      backgroundColor: visualMeta.backgroundTint.color,
-                      opacity: visualMeta.backgroundTint.opacity,
-                    }}
-                  />
-                )}
-
-                {visualMeta?.cropMargins && (
-                  <div
-                    aria-hidden={interactiveMode !== 'crop'}
-                    data-swipe-ignore={interactiveMode === 'crop' ? 'true' : undefined}
-                    onPointerDown={(e) => {
-                      if (interactiveMode !== 'crop' || !onChangeCropMargins) return;
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                      const parent = e.currentTarget.parentElement;
-                      if (!parent) return;
-                      const rect = parent.getBoundingClientRect();
-                      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-                      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
-                      cropDragRef.current = { startX: nx, startY: ny, active: true };
-                    }}
-                    onPointerMove={(e) => {
-                      if (interactiveMode !== 'crop' || !cropDragRef.current?.active || !onChangeCropMargins) return;
-                      const parent = e.currentTarget.parentElement;
-                      if (!parent) return;
-                      const rect = parent.getBoundingClientRect();
-                      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-                      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
-                      const x0 = Math.min(cropDragRef.current.startX, nx);
-                      const x1 = Math.max(cropDragRef.current.startX, nx);
-                      const y0 = Math.min(cropDragRef.current.startY, ny);
-                      const y1 = Math.max(cropDragRef.current.startY, ny);
-                      if (x1 - x0 < 0.05 || y1 - y0 < 0.05) return;
-                      onChangeCropMargins({
-                        top: Math.round(Math.min(150, y0 * 400)),
-                        bottom: Math.round(Math.min(150, (1 - y1) * 400)),
-                        left: Math.round(Math.min(150, x0 * 400)),
-                        right: Math.round(Math.min(150, (1 - x1) * 400)),
-                      });
-                    }}
-                    onPointerUp={() => {
-                      cropDragRef.current = null;
-                    }}
-                    onPointerCancel={() => {
-                      cropDragRef.current = null;
-                    }}
-                    style={{
-                      top: `${Math.min(37.5, visualMeta.cropMargins.top * 0.25)}%`,
-                      right: `${Math.min(37.5, visualMeta.cropMargins.right * 0.25)}%`,
-                      bottom: `${Math.min(37.5, visualMeta.cropMargins.bottom * 0.25)}%`,
-                      left: `${Math.min(37.5, visualMeta.cropMargins.left * 0.25)}%`,
-                      boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.35)',
-                      touchAction: interactiveMode === 'crop' ? 'none' : undefined,
-                    }}
-                    className={`absolute border-2 border-dashed border-blue-500 ${
-                      interactiveMode === 'crop' ? 'cursor-crosshair z-20' : 'pointer-events-none'
-                    }`}
-                  >
-                    {interactiveMode === 'crop' && (
-                      <span className="pointer-events-none absolute top-1 left-1 px-1.5 py-0.5 rounded bg-blue-600/90 text-white text-[9px] font-mono">
-                        Drag inside to crop
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {visualMeta?.nUpGrid && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-2 grid gap-1.5"
-                    style={{
-                      gridTemplateColumns: `repeat(${visualMeta.nUpGrid.cols}, minmax(0, 1fr))`,
-                      gridTemplateRows: `repeat(${visualMeta.nUpGrid.rows}, minmax(0, 1fr))`,
-                    }}
-                  >
-                    {Array.from({
-                      length: visualMeta.nUpGrid.cols * visualMeta.nUpGrid.rows,
-                    }).map((_, i) => (
-                      <div
-                        key={i}
-                        className="rounded border border-blue-500/70 bg-blue-500/10 flex items-center justify-center text-[10px] font-mono font-bold text-blue-700"
-                      >
-                        Slot {i + 1}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {visualMeta?.bookletSpread?.drawFoldGuide && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-y-0 left-1/2 border-l-2 border-dashed border-indigo-500"
-                  />
-                )}
-
-                {visualMeta?.watermark && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden"
-                    style={{ opacity: visualMeta.watermark.opacity }}
-                  >
-                    <span
-                      className="font-bold tracking-wider uppercase whitespace-nowrap"
-                      style={{
-                        color: visualMeta.watermark.color,
-                        fontSize: `${Math.max(12, Math.round(visualMeta.watermark.fontSize * 0.55))}px`,
-                        transform: `rotate(${visualMeta.watermark.rotation}deg)`,
-                      }}
-                    >
-                      {visualMeta.watermark.text}
-                    </span>
-                  </div>
-                )}
-
-                {visualMeta?.headerFooter && (
-                  <>
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-2 inset-x-4 text-center text-[10px] font-mono font-semibold text-blue-700 bg-blue-50/85 px-2 py-0.5 rounded truncate"
-                    >
-                      {visualMeta.headerFooter.headerText}
-                    </div>
-                    <div
-                      aria-hidden="true"
-                      className="pointer-events-none absolute bottom-2 inset-x-4 text-center text-[10px] font-mono font-semibold text-blue-700 bg-blue-50/85 px-2 py-0.5 rounded truncate"
-                    >
-                      {visualMeta.headerFooter.footerText}
-                    </div>
-                  </>
-                )}
-
-                {visualMeta?.pageNumbering && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute bottom-2 inset-x-4 text-center text-[10px] font-mono font-bold text-indigo-700"
-                  >
-                    Page {pageNum + visualMeta.pageNumbering.startNumber - 1} of {numPages}
-                  </div>
-                )}
-
-                {visualMeta?.batesStamp && (
-                  <div
-                    aria-hidden="true"
-                    className={`pointer-events-none absolute text-[10px] font-mono font-bold text-rose-700 bg-rose-50/90 px-1.5 py-0.5 rounded border border-rose-300 ${
-                      visualMeta.batesStamp.position === 'bottom-left'
-                        ? 'bottom-2 left-3'
-                        : visualMeta.batesStamp.position === 'top-right'
-                        ? 'top-2 right-3'
-                        : visualMeta.batesStamp.position === 'top-left'
-                        ? 'top-2 left-3'
-                        : 'bottom-2 right-3'
-                    }`}
-                  >
-                    {visualMeta.batesStamp.prefix}
-                    {String(visualMeta.batesStamp.startNumber + pageNum - 1).padStart(
-                      visualMeta.batesStamp.digits,
-                      '0'
-                    )}
-                  </div>
-                )}
-
-                {visualMeta?.signature && (
-                  <div
-                    aria-hidden="true"
-                    className={`pointer-events-none absolute px-2.5 py-1.5 rounded border-2 border-blue-600/80 bg-blue-50/95 text-[9px] font-mono text-blue-900 shadow-sm max-w-[200px] ${
-                      visualMeta.signature.position === 'bottom-left'
-                        ? 'bottom-4 left-4'
-                        : visualMeta.signature.position === 'top-right'
-                        ? 'top-4 right-4'
-                        : 'bottom-4 right-4'
-                    }`}
-                  >
-                    <div className="font-bold truncate">Signed: {visualMeta.signature.signerName}</div>
-                    {visualMeta.signature.signatureDataUrl && (
-                      <img
-                        src={visualMeta.signature.signatureDataUrl}
-                        alt="Handwritten signature"
-                        className="h-6 max-w-full object-contain my-0.5"
-                      />
-                    )}
-                    <div className="opacity-80 truncate">{visualMeta.signature.reason}</div>
-                  </div>
-                )}
-
-                {visualMeta?.stampBadge && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-3 right-3 px-2 py-1 rounded border-2 border-amber-500 bg-amber-50/90 text-[9px] font-mono font-extrabold text-amber-800 shadow-sm"
-                  >
-                    {visualMeta.stampBadge.label}
-                  </div>
-                )}
-
-                {visualMeta?.guiCallout && (
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute px-2 py-1 rounded bg-blue-600/90 text-white text-[10px] font-semibold shadow"
-                    style={{
-                      left: `${Math.min(82, Math.max(4, (visualMeta.guiCallout.x / 595) * 100))}%`,
-                      top: `${Math.min(88, Math.max(4, ((842 - visualMeta.guiCallout.y) / 842) * 100))}%`,
-                    }}
-                  >
-                    {visualMeta.guiCallout.text}
-                  </div>
-                )}
+                <PdfVisualOverlayGuides
+                  visualMeta={visualMeta}
+                  pageNum={pageNum}
+                  numPages={numPages}
+                  interactiveMode={interactiveMode}
+                  onChangeCropMargins={onChangeCropMargins}
+                  cropDragRef={cropDragRef}
+                />
 
                 {/* Interactive SVG Layer for #40 Click-to-Place and #44 Interactive Freehand Drawing */}
                 {(interactiveMode === 'draw' || interactiveMode === 'gui-place') && (
@@ -885,3 +1061,228 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
     );
   }
 );
+
+
+const PdfjsSheetPageCard: React.FC<{
+  doc: any;
+  pageNumber: number;
+  numPages: number;
+  visualMeta?: PdfVisualSheetMeta;
+  zoomPercent: number | 'fit';
+  containerWidth: number;
+}> = React.memo(({ doc, pageNumber, numPages, visualMeta, zoomPercent, containerWidth }) => {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined' || pageNumber <= 2);
+  const [rendering, setRendering] = useState(true);
+  const [dims, setDims] = useState<{ w: number; h: number }>({ w: 595, h: 842 });
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setVisible(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '280px' }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [doc, pageNumber]);
+
+  useEffect(() => {
+    if (!visible || !doc || !canvasRef.current) return;
+    const ctrl = new AbortController();
+    let active = true;
+    setRendering(true);
+
+    const draw = async () => {
+      try {
+        const page = await doc.getPage(pageNumber);
+        if (ctrl.signal.aborted || !active || !canvasRef.current) return;
+        const vp1 = page.getViewport({ scale: 1 });
+        const maxW = Math.max(260, Math.min(960, containerWidth - 32));
+        const scale =
+          zoomPercent === 'fit'
+            ? Math.min(1.6, Math.max(0.45, maxW / Math.max(1, vp1.width)))
+            : Math.max(0.4, Math.min(2.2, zoomPercent / 100));
+        const rendered = await renderPdfPageToCanvas(doc, pageNumber, canvasRef.current, scale, 0, {
+          maxDpr: 1.5,
+          signal: ctrl.signal,
+        });
+        if (!ctrl.signal.aborted && active) {
+          setDims({ w: rendered.width, h: rendered.height });
+          setRendering(false);
+        }
+      } catch (err: any) {
+        if (!ctrl.signal.aborted && err?.name !== 'RenderingCancelledException' && active) {
+          setRendering(false);
+        }
+      }
+    };
+
+    void draw();
+    return () => {
+      active = false;
+      ctrl.abort();
+    };
+  }, [visible, doc, pageNumber, zoomPercent, containerWidth]);
+
+  const rotDeg = visualMeta?.rotationDeg || 0;
+
+  return (
+    <div
+      ref={hostRef}
+      id={`pdf-modal-page-${pageNumber}`}
+      data-testid={`pdf-sheet-page-${pageNumber}`}
+      className="w-fit max-w-full rounded-xl shadow-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-slate-900 overflow-hidden shrink-0"
+    >
+      <div className="px-3.5 py-1.5 bg-slate-100/95 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700/80 flex items-center justify-between gap-3 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+        <span>
+          Sheet {pageNumber} / {numPages}
+          {visualMeta?.nUpGrid ? ` · ${visualMeta.nUpGrid.cols}×${visualMeta.nUpGrid.rows} N-Up` : ''}
+          {visualMeta?.bookletSpread ? ' · Booklet 2-Up' : ''}
+        </span>
+        <span className="tabular-nums">
+          {dims.w} × {dims.h} px{rotDeg ? ` · Rotated ${rotDeg}°` : ''}
+        </span>
+      </div>
+      <div className="p-2.5 sm:p-4 bg-slate-50 dark:bg-slate-950/60 overflow-auto flex justify-center">
+        <div
+          className="relative inline-block bg-white shadow-md rounded-xs overflow-hidden transition-transform duration-150"
+          style={{ transform: rotDeg !== 0 ? `rotate(${rotDeg}deg)` : undefined }}
+        >
+          <canvas
+            ref={canvasRef}
+            className={`block h-auto ${zoomPercent === 'fit' ? 'max-w-full' : ''}`}
+          />
+          <PdfVisualOverlayGuides
+            visualMeta={visualMeta}
+            pageNum={pageNumber}
+            numPages={numPages}
+          />
+          {rendering && (
+            <div className="pointer-events-none absolute inset-0 bg-slate-900/10 flex items-center justify-center">
+              <span className="px-2.5 py-1 rounded-full glass-panel text-[10px] font-mono text-slate-800 dark:text-slate-100">
+                Rendering sheet {pageNumber}...
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+export const PdfjsVisualSheetsViewer: React.FC<{
+  pdfBytes: Uint8Array;
+  visualMeta?: PdfVisualSheetMeta;
+  zoomPercent: number | 'fit';
+  initialPassword?: string;
+  onPasswordUnlocked?: (password: string) => void;
+  onNumPagesLoaded?: (numPages: number) => void;
+}> = React.memo(({ pdfBytes, visualMeta, zoomPercent, initialPassword, onPasswordUnlocked, onNumPagesLoaded }) => {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [containerW, setContainerW] = useState<number>(720);
+  const [doc, setDoc] = useState<any>(null);
+  const [numPages, setNumPages] = useState<number>(1);
+  const [passwordState, setPasswordState] = useState<'need' | 'incorrect' | null>(null);
+  const [activePassword, setActivePassword] = useState<string | undefined>(initialPassword);
+  const [busy, setBusy] = useState<boolean>(true);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActivePassword(initialPassword);
+    setPasswordState(null);
+  }, [pdfBytes, initialPassword]);
+
+  useEffect(() => {
+    const updateW = () => {
+      if (wrapRef.current) setContainerW(wrapRef.current.clientWidth || 720);
+    };
+    updateW();
+    window.addEventListener('resize', updateW);
+    return () => window.removeEventListener('resize', updateW);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setBusy(true);
+    setErrMsg(null);
+    void getCachedPdfDocument(pdfBytes, activePassword)
+      .then((res) => {
+        if (cancelled) return;
+        setDoc(res.doc);
+        setPasswordState(null);
+        const count = Math.max(1, res.doc.numPages || 1);
+        setNumPages(count);
+        setBusy(false);
+        onNumPagesLoaded?.(count);
+        if (activePassword) onPasswordUnlocked?.(activePassword);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const kind = classifyPdfPasswordError(err);
+        if (kind) {
+          setDoc(null);
+          setPasswordState(kind);
+          setBusy(false);
+          return;
+        }
+        setErrMsg((err as any)?.message || 'Unable to render PDF inspector sheets.');
+        setBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfBytes, activePassword]);
+
+  if (passwordState) {
+    return (
+      <div ref={wrapRef} className="w-full flex items-center justify-center p-4">
+        <PdfPasswordUnlockCard
+          status={passwordState}
+          busy={busy}
+          onSubmit={(pw) => {
+            setBusy(true);
+            setActivePassword(pw);
+          }}
+        />
+      </div>
+    );
+  }
+
+  if (errMsg) {
+    return (
+      <div ref={wrapRef} className="p-6 text-center text-xs text-rose-500 font-mono">
+        {errMsg}
+      </div>
+    );
+  }
+
+  return (
+    <div ref={wrapRef} className="w-full flex flex-col items-center gap-4 min-w-0">
+      {doc ? (
+        Array.from({ length: numPages }, (_, i) => i + 1).map((pNum) => (
+          <PdfjsSheetPageCard
+            key={`${pNum}-${zoomPercent}`}
+            doc={doc}
+            pageNumber={pNum}
+            numPages={numPages}
+            visualMeta={visualMeta}
+            zoomPercent={zoomPercent}
+            containerWidth={containerW}
+          />
+        ))
+      ) : (
+        <div className="p-8 text-xs font-mono text-slate-400">Loading PDF sheets...</div>
+      )}
+    </div>
+  );
+});

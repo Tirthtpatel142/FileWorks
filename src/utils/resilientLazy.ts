@@ -44,6 +44,9 @@ export async function clearOutdatedRuntimeCaches(): Promise<void> {
 
 export async function recoverFromStaleChunkOnce(): Promise<boolean> {
   if (typeof window === 'undefined') return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   try {
     const lastTs = Number(window.sessionStorage?.getItem(RELOAD_GUARD_KEY) || '0');
     const now = Date.now();

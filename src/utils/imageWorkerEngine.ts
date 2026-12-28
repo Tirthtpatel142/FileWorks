@@ -570,6 +570,82 @@ function inspectImageBinaryHeaders(bytes: Uint8Array): {
   return { container, mime, hasExifApp1, headerHex };
 }
 
+function blobToPreviewUrl(blob: Blob, bytes: Uint8Array, mimeType: string): string {
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    return URL.createObjectURL(blob);
+  }
+  return uint8ArrayToDataUrl(bytes, mimeType);
+}
+
+async function canvasToPngBytesAsync(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  const blob = await canvasToBlobAsync(canvas, 'image/png');
+  return await blobToUint8Array(blob);
+}
+
+async function encodeCanvasWithFormatAsync(
+  canvas: HTMLCanvasElement,
+  spec: { mimeType: string; quality?: number; ext: string }
+): Promise<{ dataUrl: string; bytes: Uint8Array; mimeType: string; ext: string }> {
+  let targetCanvas = canvas;
+  if (spec.mimeType === 'image/jpeg') {
+    const matte = document.createElement('canvas');
+    matte.width = canvas.width;
+    matte.height = canvas.height;
+    const mCtx = matte.getContext('2d')!;
+    mCtx.fillStyle = '#FFFFFF';
+    mCtx.fillRect(0, 0, canvas.width, canvas.height);
+    mCtx.drawImage(canvas, 0, 0);
+    targetCanvas = matte;
+  }
+  const blob = await canvasToBlobAsync(targetCanvas, spec.mimeType, spec.quality);
+  const actualMime = blob.type || spec.mimeType;
+  const actualExt =
+    actualMime === 'image/png'
+      ? 'png'
+      : actualMime === 'image/webp'
+      ? 'webp'
+      : actualMime === 'image/jpeg'
+      ? 'jpg'
+      : spec.ext;
+  const bytes = await blobToUint8Array(blob);
+  const dataUrl = blobToPreviewUrl(blob, bytes, actualMime);
+  return {
+    dataUrl,
+    bytes,
+    mimeType: actualMime,
+    ext: actualExt,
+  };
+}
+
+async function resolveInputRawBytes(
+  sourceDataUrl: string,
+  rawBytes?: unknown,
+  fallbackPngBytesFn?: () => Promise<Uint8Array>
+): Promise<Uint8Array> {
+  if (rawBytes instanceof Uint8Array && rawBytes.byteLength > 0) {
+    return rawBytes;
+  }
+  if (sourceDataUrl) {
+    if (sourceDataUrl.startsWith('data:')) {
+      return dataUrlToUint8Array(sourceDataUrl);
+    }
+    if (sourceDataUrl.startsWith('blob:') && typeof fetch === 'function') {
+      try {
+        const resp = await fetch(sourceDataUrl);
+        if (resp.ok) {
+          return new Uint8Array(await resp.arrayBuffer());
+        }
+      } catch {
+        // Fallback below if blob fetch is unavailable
+      }
+    }
+  }
+  if (fallbackPngBytesFn) {
+    return await fallbackPngBytesFn();
+  }
+  return new Uint8Array();
+}
+
 function applyUnsharpMask(rgba: Uint8ClampedArray, w: number, h: number, amount: number): void {
   if (w < 3 || h < 3 || amount <= 0) return;
   const copy = new Uint8ClampedArray(rgba);
@@ -595,7 +671,7 @@ async function extractAnimatedGifFrames(
   gifBytes: Uint8Array,
   maxFrames: number,
   onProgress?: (pct: number) => void
-): Promise<string[]> {
+): Promise<Array<{ url: string; bytes: Uint8Array }>> {
   // Verify GIF signature
   if (
     gifBytes.byteLength < 14 ||
@@ -618,7 +694,7 @@ async function extractAnimatedGifFrames(
       const track = decoder.tracks.selectedTrack;
       const count = Math.min(maxFrames, Math.max(1, track?.frameCount || 1));
       if (count >= 2) {
-        const frames: string[] = [];
+        const frames: Array<{ url: string; bytes: Uint8Array }> = [];
         const canvas = document.createElement('canvas');
         for (let i = 0; i < count; i++) {
           const decoded = await decoder.decode({ frameIndex: i });
@@ -629,7 +705,9 @@ async function extractAnimatedGifFrames(
           }
           const ctx = canvas.getContext('2d')!;
           ctx.drawImage(vf, 0, 0);
-          frames.push(canvas.toDataURL('image/png'));
+          const fBlob = await canvasToBlobAsync(canvas, 'image/png');
+          const fBytes = await blobToUint8Array(fBlob);
+          frames.push({ url: blobToPreviewUrl(fBlob, fBytes, 'image/png'), bytes: fBytes });
           vf.close();
           if (onProgress) onProgress(Math.round(((i + 1) / count) * 90));
         }
@@ -655,7 +733,7 @@ async function extractAnimatedGifFrames(
   if (pos >= gifBytes.length) return [];
 
   const globalHeader = gifBytes.slice(0, pos);
-  const frames: string[] = [];
+  const frames: Array<{ url: string; bytes: Uint8Array }> = [];
   const compositeCanvas = document.createElement('canvas');
   compositeCanvas.width = screenW;
   compositeCanvas.height = screenH;
@@ -717,7 +795,9 @@ async function extractAnimatedGifFrames(
           compCtx.clearRect(lastLeft, lastTop, lastW, lastH);
         }
         compCtx.drawImage(frameImg, 0, 0);
-        frames.push(compositeCanvas.toDataURL('image/png'));
+        const fBlob = await canvasToBlobAsync(compositeCanvas, 'image/png');
+        const fBytes = await blobToUint8Array(fBlob);
+        frames.push({ url: blobToPreviewUrl(fBlob, fBytes, 'image/png'), bytes: fBytes });
       } finally {
         URL.revokeObjectURL(blobUrl);
       }
@@ -916,11 +996,13 @@ export async function executeImageStudioTool(
     grad.addColorStop(1, String(params.colorEnd || '#6366F1'));
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, outW, outH);
-    const url = c.toDataURL('image/png');
+    const gradBlob = await canvasToBlobAsync(c, 'image/png');
+    const gradBytes = await blobToUint8Array(gradBlob);
+    const url = blobToPreviewUrl(gradBlob, gradBytes, 'image/png');
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
+      outputBytes: gradBytes,
       mimeType: 'image/png',
       fileName: `fileworks_gradient_${outW}x${outH}.png`,
       width: outW,
@@ -931,12 +1013,8 @@ export async function executeImageStudioTool(
 
   // #31 File Decryption (Real Web Crypto PBKDF2-SHA512 + AES-GCM + legacy V1 compatibility)
   if (toolId === 'img-31-decryption') {
-    let rawBytes: Uint8Array | null =
-      params.rawBytes instanceof Uint8Array && params.rawBytes.byteLength > 0
-        ? params.rawBytes
-        : sourceDataUrl && sourceDataUrl.startsWith('data:')
-        ? dataUrlToUint8Array(sourceDataUrl)
-        : null;
+    const resolvedBytes = await resolveInputRawBytes(sourceDataUrl, params.rawBytes);
+    const rawBytes: Uint8Array | null = resolvedBytes.byteLength > 0 ? resolvedBytes : null;
 
     if (!rawBytes || rawBytes.byteLength < 16) {
       throw new Error('No encrypted .enc file uploaded. Please upload an encrypted file generated by Tool #30.');
@@ -1032,7 +1110,7 @@ export async function executeImageStudioTool(
   const srcCtx = srcCanvas.getContext('2d')!;
   srcCtx.drawImage(img, 0, 0);
   const srcImageData = srcCtx.getImageData(0, 0, srcW, srcH);
-  const cleanPreviewPngUrl = srcCanvas.toDataURL('image/png');
+  const cleanPreviewPngUrl = sourceDataUrl;
 
   // Worker-accelerated pixel shader tools
   const workerTools = new Set([
@@ -1085,7 +1163,7 @@ export async function executeImageStudioTool(
     const requiresAlpha =
       toolId === 'img-21-manual-bg-eraser' ||
       (toolId === 'img-20-ai-bg-remove' && String(params.replacementBg || 'transparent') === 'transparent');
-    const enc = encodeCanvasWithFormat(
+    const enc = await encodeCanvasWithFormatAsync(
       outCanvas,
       resolveOutputEncoding(sourceName, sourceDataUrl, params, requiresAlpha)
     );
@@ -1134,7 +1212,7 @@ export async function executeImageStudioTool(
       ctx.putImageData(upData, 0, 0);
     }
 
-    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
+    const enc = await encodeCanvasWithFormatAsync(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: enc.dataUrl,
@@ -1176,7 +1254,7 @@ export async function executeImageStudioTool(
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(loaded, 0, 0, targetW, targetH);
-      const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(item.name, item.dataUrl, params, false));
+      const enc = await encodeCanvasWithFormatAsync(c, resolveOutputEncoding(item.name, item.dataUrl, params, false));
       if (idx === 0) {
         firstOutUrl = enc.dataUrl;
         firstW = targetW;
@@ -1237,7 +1315,7 @@ export async function executeImageStudioTool(
       c.width = cropW;
       c.height = cropH;
       c.getContext('2d')!.drawImage(loaded, sx, sy, cropW, cropH, 0, 0, cropW, cropH);
-      const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(item.name, item.dataUrl, params, false));
+      const enc = await encodeCanvasWithFormatAsync(c, resolveOutputEncoding(item.name, item.dataUrl, params, false));
       if (idx === 0) {
         firstOutUrl = enc.dataUrl;
         firstW = cropW;
@@ -1274,11 +1352,13 @@ export async function executeImageStudioTool(
   if (toolId === 'img-19-gif-to-images') {
     const zip = new JSZip();
     const maxFrames = Math.max(2, Math.min(60, Number(params.frameCount) || 24));
+    const candidateGifBytes = await resolveInputRawBytes(sourceDataUrl, params.rawBytes);
     const rawGifBytes: Uint8Array | null =
-      params.rawBytes instanceof Uint8Array && params.rawBytes.byteLength > 10
-        ? params.rawBytes
-        : sourceDataUrl.startsWith('data:image/gif')
-        ? dataUrlToUint8Array(sourceDataUrl)
+      candidateGifBytes.byteLength >= 10 &&
+      candidateGifBytes[0] === 0x47 &&
+      candidateGifBytes[1] === 0x49 &&
+      candidateGifBytes[2] === 0x46
+        ? candidateGifBytes
         : null;
 
     const extractedFrames = rawGifBytes
@@ -1287,22 +1367,21 @@ export async function executeImageStudioTool(
 
     if (extractedFrames.length >= 2) {
       const individualFiles: IndividualOutputFile[] = [];
-      extractedFrames.forEach((framePngUrl, idx) => {
-        const frameBytes = dataUrlToUint8Array(framePngUrl);
+      extractedFrames.forEach((frame, idx) => {
         const fileName = `${baseName}_frame_${String(idx + 1).padStart(3, '0')}.png`;
-        zip.file(fileName, frameBytes);
+        zip.file(fileName, frame.bytes);
         individualFiles.push({
           fileName,
           mimeType: 'image/png',
-          bytes: frameBytes,
-          previewUrl: framePngUrl,
-          sizeBytes: frameBytes.byteLength,
+          bytes: frame.bytes,
+          previewUrl: frame.url,
+          sizeBytes: frame.bytes.byteLength,
         });
       });
       const zipBytes = await zip.generateAsync({ type: 'uint8array' });
       if (onProgress) onProgress(100);
       return {
-        outputDataUrl: extractedFrames[0],
+        outputDataUrl: extractedFrames[0].url,
         outputBytes: zipBytes,
         mimeType: 'application/zip',
         fileName: `${baseName}_gif_${extractedFrames.length}frames.zip`,
@@ -1322,8 +1401,9 @@ export async function executeImageStudioTool(
       tc.width = tileW;
       tc.height = srcH;
       tc.getContext('2d')!.drawImage(img, col * tileW, 0, tileW, srcH, 0, 0, tileW, srcH);
-      const frameUrl = tc.toDataURL('image/png');
-      const frameBytes = dataUrlToUint8Array(frameUrl);
+      const frameBlob = await canvasToBlobAsync(tc, 'image/png');
+      const frameBytes = await blobToUint8Array(frameBlob);
+      const frameUrl = blobToPreviewUrl(frameBlob, frameBytes, 'image/png');
       const fileName = `${baseName}_slice_${col + 1}.png`;
       zip.file(fileName, frameBytes);
       individualFiles.push({
@@ -1366,7 +1446,7 @@ export async function executeImageStudioTool(
         tc.height = tileH;
         const tCtx = tc.getContext('2d')!;
         tCtx.drawImage(img, col * tileW, r * tileH, tileW, tileH, 0, 0, tileW, tileH);
-        const enc = encodeCanvasWithFormat(tc, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
+        const enc = await encodeCanvasWithFormatAsync(tc, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
         const fileName = `${baseName}_slice_r${r + 1}_c${col + 1}.${enc.ext}`;
         zip.file(fileName, enc.bytes);
         individualFiles.push({
@@ -1410,7 +1490,7 @@ export async function executeImageStudioTool(
     c.width = cropW;
     c.height = cropH;
     c.getContext('2d')!.drawImage(img, sx, sy, cropW, cropH, 0, 0, cropW, cropH);
-    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
+    const enc = await encodeCanvasWithFormatAsync(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: enc.dataUrl,
@@ -1441,7 +1521,7 @@ export async function executeImageStudioTool(
     ctx.rotate(rad);
     ctx.scale(params.flipH ? -1 : 1, params.flipV ? -1 : 1);
     ctx.drawImage(img, -srcW / 2, -srcH / 2);
-    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, Math.abs(deg % 90) > 0.01));
+    const enc = await encodeCanvasWithFormatAsync(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, Math.abs(deg % 90) > 0.01));
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: enc.dataUrl,
@@ -1475,7 +1555,7 @@ export async function executeImageStudioTool(
       ctx.lineWidth = borderW;
       ctx.stroke();
     }
-    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, true));
+    const enc = await encodeCanvasWithFormatAsync(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, true));
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: enc.dataUrl,
@@ -1500,21 +1580,18 @@ export async function executeImageStudioTool(
     mCtx.fillRect(0, 0, srcW, srcH);
     mCtx.drawImage(img, 0, 0, srcW, srcH);
 
-    let bestUrl = matteCanvas.toDataURL('image/jpeg', 0.85);
-    let bestBytes = dataUrlToUint8Array(bestUrl);
+    let bestBlob = await canvasToBlobAsync(matteCanvas, 'image/jpeg', 0.85);
     let outW = srcW;
     let outH = srcH;
 
     for (let q = 0.9; q >= 0.12; q -= 0.08) {
-      const candidate = matteCanvas.toDataURL('image/jpeg', q);
-      const b = dataUrlToUint8Array(candidate);
-      bestUrl = candidate;
-      bestBytes = b;
-      if (b.byteLength <= targetBytes) break;
+      const candidateBlob = await canvasToBlobAsync(matteCanvas, 'image/jpeg', q);
+      bestBlob = candidateBlob;
+      if (candidateBlob.size <= targetBytes) break;
     }
 
     let scale = 0.8;
-    while (bestBytes.byteLength > targetBytes && scale >= 0.12) {
+    while (bestBlob.size > targetBytes && scale >= 0.12) {
       const dw = Math.max(32, Math.round(srcW * scale));
       const dh = Math.max(32, Math.round(srcH * scale));
       const sc = document.createElement('canvas');
@@ -1527,16 +1604,16 @@ export async function executeImageStudioTool(
       sCtx.imageSmoothingQuality = 'high';
       sCtx.drawImage(img, 0, 0, dw, dh);
       for (let q = 0.72; q >= 0.18; q -= 0.12) {
-        const candidate = sc.toDataURL('image/jpeg', q);
-        const b = dataUrlToUint8Array(candidate);
-        bestUrl = candidate;
-        bestBytes = b;
+        const candidateBlob = await canvasToBlobAsync(sc, 'image/jpeg', q);
+        bestBlob = candidateBlob;
         outW = dw;
         outH = dh;
-        if (b.byteLength <= targetBytes) break;
+        if (candidateBlob.size <= targetBytes) break;
       }
       scale *= 0.78;
     }
+    const bestBytes = await blobToUint8Array(bestBlob);
+    const bestUrl = blobToPreviewUrl(bestBlob, bestBytes, 'image/jpeg');
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: bestUrl,
@@ -1609,7 +1686,7 @@ export async function executeImageStudioTool(
     }
 
     const bytes = await blobToUint8Array(encodedBlob);
-    const outUrl = uint8ArrayToDataUrl(bytes, actualMime);
+    const outUrl = blobToPreviewUrl(encodedBlob, bytes, actualMime);
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: outUrl,
@@ -1661,11 +1738,13 @@ export async function executeImageStudioTool(
     c.width = size;
     c.height = size;
     c.getContext('2d')!.drawImage(img, 0, 0, size, size);
-    const pngBytes = dataUrlToUint8Array(c.toDataURL('image/png'));
+    const pngBlob = await canvasToBlobAsync(c, 'image/png');
+    const pngBytes = await blobToUint8Array(pngBlob);
     const icoBytes = encodePngToIco(pngBytes, size);
+    const previewUrl = blobToPreviewUrl(pngBlob, pngBytes, 'image/png');
     if (onProgress) onProgress(100);
     return {
-      outputDataUrl: c.toDataURL('image/png'),
+      outputDataUrl: previewUrl,
       outputBytes: icoBytes,
       mimeType: 'image/x-icon',
       fileName: `${baseName}_${size}x${size}.ico`,
@@ -1679,7 +1758,7 @@ export async function executeImageStudioTool(
   if (toolId === 'img-18-to-pdf') {
     const fitMode = String(params.fitMode || 'fit-image');
     const pdfDoc = await PDFDocument.create();
-    const pngBytes = dataUrlToUint8Array(cleanPreviewPngUrl);
+    const pngBytes = await canvasToPngBytesAsync(srcCanvas);
     const emb = await pdfDoc.embedPng(pngBytes);
     if (fitMode === 'a4') {
       const page = pdfDoc.addPage([595.28, 841.89]);
@@ -1712,10 +1791,9 @@ export async function executeImageStudioTool(
   // #28 EXIF Viewer (Parses real raw bytes magic headers, EXIF APP1 marker, hex preview + dominant swatches)
   if (toolId === 'img-28-exif-viewer') {
     const colors = extractDominantColors(srcImageData.data, 5);
-    const rawBytes: Uint8Array =
-      params.rawBytes instanceof Uint8Array && params.rawBytes.byteLength > 0
-        ? params.rawBytes
-        : dataUrlToUint8Array(cleanPreviewPngUrl);
+    const rawBytes = await resolveInputRawBytes(sourceDataUrl, params.rawBytes, () =>
+      canvasToPngBytesAsync(srcCanvas)
+    );
     const parsedSignature = inspectImageBinaryHeaders(rawBytes);
     const exifData = {
       fileName: sourceName,
@@ -1759,8 +1837,9 @@ export async function executeImageStudioTool(
     cleanCtx.drawImage(img, 0, 0);
     const outMime = preserveAlpha ? 'image/png' : 'image/jpeg';
     const outExt = preserveAlpha ? 'png' : 'jpg';
-    const cleanUrl = cleanCanvas.toDataURL(outMime, preserveAlpha ? undefined : 0.94);
-    const cleanBytes = dataUrlToUint8Array(cleanUrl);
+    const cleanBlob = await canvasToBlobAsync(cleanCanvas, outMime, preserveAlpha ? undefined : 0.94);
+    const cleanBytes = await blobToUint8Array(cleanBlob);
+    const cleanUrl = blobToPreviewUrl(cleanBlob, cleanBytes, outMime);
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: cleanUrl,
@@ -1783,10 +1862,9 @@ export async function executeImageStudioTool(
   if (toolId === 'img-30-encryption') {
     const profile = resolveCipherProfile(params.cipherProfile);
     const passphrase = String(params.passphrase || 'fileworks-vault-key-2026');
-    const rawPng =
-      params.rawBytes instanceof Uint8Array && params.rawBytes.byteLength > 0
-        ? params.rawBytes
-        : dataUrlToUint8Array(cleanPreviewPngUrl);
+    const rawPng = await resolveInputRawBytes(sourceDataUrl, params.rawBytes, () =>
+      canvasToPngBytesAsync(srcCanvas)
+    );
 
     if (typeof globalThis.crypto?.subtle === 'undefined') {
       throw new Error('Web Crypto SubtleCrypto is required for AES-GCM encryption in this environment.');
@@ -1861,7 +1939,7 @@ export async function executeImageStudioTool(
       ctx.fillText(label, 38, srcH - 38);
     }
     ctx.restore();
-    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
+    const enc = await encodeCanvasWithFormatAsync(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: enc.dataUrl,
@@ -1946,11 +2024,13 @@ export async function executeImageStudioTool(
       }
     }
 
-    const url = c.toDataURL('image/png');
+    const outBlob = await canvasToBlobAsync(c, 'image/png');
+    const outBytes = await blobToUint8Array(outBlob);
+    const url = blobToPreviewUrl(outBlob, outBytes, 'image/png');
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
+      outputBytes: outBytes,
       mimeType: 'image/png',
       fileName: `${baseName}_collage_${layout}.png`,
       width: outW,
@@ -2010,11 +2090,13 @@ export async function executeImageStudioTool(
         y += d.h;
       }
     }
-    const url = c.toDataURL('image/png');
+    const outBlob = await canvasToBlobAsync(c, 'image/png');
+    const outBytes = await blobToUint8Array(outBlob);
+    const url = blobToPreviewUrl(outBlob, outBytes, 'image/png');
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
+      outputBytes: outBytes,
       mimeType: 'image/png',
       fileName: `${baseName}_stitched_${direction}.png`,
       width: c.width,
@@ -2052,11 +2134,13 @@ export async function executeImageStudioTool(
     }
     ctx.globalAlpha = 1.0;
     ctx.globalCompositeOperation = 'source-over';
-    const url = c.toDataURL('image/png');
+    const outBlob = await canvasToBlobAsync(c, 'image/png');
+    const outBytes = await blobToUint8Array(outBlob);
+    const url = blobToPreviewUrl(outBlob, outBytes, 'image/png');
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
+      outputBytes: outBytes,
       mimeType: 'image/png',
       fileName: `${baseName}_stacked_${blendMode}.png`,
       width: srcW,
@@ -2146,11 +2230,13 @@ export async function executeImageStudioTool(
       ctx.restore();
     }
 
-    const url = c.toDataURL('image/png');
+    const outBlob = await canvasToBlobAsync(c, 'image/png');
+    const outBytes = await blobToUint8Array(outBlob);
+    const url = blobToPreviewUrl(outBlob, outBytes, 'image/png');
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
+      outputBytes: outBytes,
       mimeType: 'image/png',
       fileName: `${baseName}_markup.png`,
       width: srcW,
@@ -2238,11 +2324,13 @@ export async function executeImageStudioTool(
     ctx.font = '12px monospace';
     ctx.fillText(`${hslStr} · Sampled @ (${sx}px, ${sy}px)`, 76, srcH + 54);
 
-    const url = c.toDataURL('image/png');
+    const outBlob = await canvasToBlobAsync(c, 'image/png');
+    const outBytes = await blobToUint8Array(outBlob);
+    const url = blobToPreviewUrl(outBlob, outBytes, 'image/png');
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
+      outputBytes: outBytes,
       mimeType: 'image/png',
       fileName: `${baseName}_eyedropper_${hex.slice(1)}.png`,
       width: c.width,
@@ -2271,11 +2359,13 @@ export async function executeImageStudioTool(
       ctx.font = 'bold 13px monospace';
       ctx.fillText(hex, idx * swW + 12, srcH + 84);
     });
-    const url = c.toDataURL('image/png');
+    const outBlob = await canvasToBlobAsync(c, 'image/png');
+    const outBytes = await blobToUint8Array(outBlob);
+    const url = blobToPreviewUrl(outBlob, outBytes, 'image/png');
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
+      outputBytes: outBytes,
       mimeType: 'image/png',
       fileName: `${baseName}_palette.png`,
       width: c.width,
@@ -2337,11 +2427,16 @@ export async function executeImageStudioTool(
     ctx.fillText('BEFORE', 24, 30);
     ctx.fillText('AFTER', srcW - 68, 30);
 
-    const url = c.toDataURL('image/png');
+    const outBlob = await canvasToBlobAsync(c, 'image/png');
+    const outBytes = await blobToUint8Array(outBlob);
+    const url = blobToPreviewUrl(outBlob, outBytes, 'image/png');
+    const afterBlob = await canvasToBlobAsync(rightCanvas, 'image/png');
+    const afterBytes = await blobToUint8Array(afterBlob);
+    const afterUrl = blobToPreviewUrl(afterBlob, afterBytes, 'image/png');
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
+      outputBytes: outBytes,
       mimeType: 'image/png',
       fileName: `${baseName}_compare_${Math.round(splitPct * 100)}.png`,
       width: srcW,
@@ -2353,7 +2448,7 @@ export async function executeImageStudioTool(
       extraMeta: {
         beforeName: sourceName,
         afterName: afterLabelName,
-        afterDataUrl: rightCanvas.toDataURL('image/png'),
+        afterDataUrl: afterUrl,
         splitPercent: Math.round(splitPct * 100),
       },
     };
@@ -2415,7 +2510,7 @@ export async function executeImageStudioTool(
       ctx.roundRect(pad + (frameW - barW) / 2, pad + frameH - Math.max(10, bezel * 0.6), barW, 4, 2);
       ctx.fill();
 
-      const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
+      const enc = await encodeCanvasWithFormatAsync(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
       if (onProgress) onProgress(100);
       return {
         outputDataUrl: enc.dataUrl,
@@ -2456,7 +2551,7 @@ export async function executeImageStudioTool(
       ctx.drawImage(img, pad, pad);
       ctx.restore();
 
-      const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
+      const enc = await encodeCanvasWithFormatAsync(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
       if (onProgress) onProgress(100);
       return {
         outputDataUrl: enc.dataUrl,
@@ -2510,7 +2605,7 @@ export async function executeImageStudioTool(
     ctx.drawImage(img, pad, pad + 36);
     ctx.restore();
 
-    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
+    const enc = await encodeCanvasWithFormatAsync(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: enc.dataUrl,
@@ -2618,7 +2713,7 @@ export async function executeImageStudioTool(
     idCtx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, spec.w, spec.h);
 
     if (outputLayout === 'single') {
-      const enc = encodeCanvasWithFormat(idCanvas, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
+      const enc = await encodeCanvasWithFormatAsync(idCanvas, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
       if (onProgress) onProgress(100);
       return {
         outputDataUrl: enc.dataUrl,
@@ -2670,7 +2765,7 @@ export async function executeImageStudioTool(
     sCtx.font = 'bold 20px monospace';
     sCtx.fillText(`FILEWORKS BIOMETRIC SHEET · ${spec.label.toUpperCase()} · ${photoCount} PRINTS ON 4×6" (300 DPI)`, 40, sheetH - 22);
 
-    const enc = encodeCanvasWithFormat(sheetCanvas, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
+    const enc = await encodeCanvasWithFormatAsync(sheetCanvas, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: enc.dataUrl,
@@ -2741,7 +2836,7 @@ export async function executeImageStudioTool(
         ctx.fillText(brandTag, t.w - bw - 4, t.h - 24);
       }
 
-      const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
+      const enc = await encodeCanvasWithFormatAsync(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
       const fileName = `${baseName}_${t.key}.${enc.ext}`;
       if (i === 0) previewUrl = enc.dataUrl;
       zip.file(fileName, enc.bytes);
@@ -2877,11 +2972,13 @@ export async function executeImageStudioTool(
       srcH + 22
     );
 
-    const url = c.toDataURL('image/png');
+    const outBlob = await canvasToBlobAsync(c, 'image/png');
+    const outBytes = await blobToUint8Array(outBlob);
+    const url = blobToPreviewUrl(outBlob, outBytes, 'image/png');
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
+      outputBytes: outBytes,
       mimeType: 'image/png',
       fileName: `${baseName}_histogram_${chartStyle}.png`,
       width: c.width,
@@ -2955,11 +3052,13 @@ export async function executeImageStudioTool(
       }
     });
 
-    const url = c.toDataURL('image/png');
+    const outBlob = await canvasToBlobAsync(c, 'image/png');
+    const outBytes = await blobToUint8Array(outBlob);
+    const url = blobToPreviewUrl(outBlob, outBytes, 'image/png');
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
+      outputBytes: outBytes,
       mimeType: 'image/png',
       fileName: `${baseName}_contact_sheet_${loadedImgs.length}frames.png`,
       width: c.width,
@@ -3006,7 +3105,7 @@ export async function executeImageStudioTool(
       }
     }
 
-    const enc = encodeCanvasWithFormat(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
+    const enc = await encodeCanvasWithFormatAsync(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: enc.dataUrl,
@@ -3021,7 +3120,9 @@ export async function executeImageStudioTool(
 
   // #56 Image ↔ Binary (0/1) & Hex Converter
   if (toolId === 'img-56-binary-hex') {
-    const rawBytes = dataUrlToUint8Array(sourceDataUrl);
+    const rawBytes = await resolveInputRawBytes(sourceDataUrl, params.rawBytes, () =>
+      canvasToPngBytesAsync(srcCanvas)
+    );
     const format = String(params.format || 'hex') === 'binary' ? 'binary' : 'hex';
     const delimiter = String(params.delimiter || 'space') === 'none' ? 'none' : 'space';
     const res = bytesToBinaryHexString(rawBytes, format, delimiter, 10000);
@@ -3042,7 +3143,16 @@ export async function executeImageStudioTool(
   // #57 Image ↔ Base64 Data URI Converter
   if (toolId === 'img-57-base64-datauri') {
     const wrapper = (String(params.wrapper || 'data-uri') as any) || 'data-uri';
-    const res = formatImageDataUriOutput(sourceDataUrl, wrapper, sourceName);
+    let dataUriSource = sourceDataUrl;
+    if (!dataUriSource.startsWith('data:')) {
+      const rawBytes = await resolveInputRawBytes(sourceDataUrl, params.rawBytes, () =>
+        canvasToPngBytesAsync(srcCanvas)
+      );
+      const headerInfo = inspectImageBinaryHeaders(rawBytes);
+      const guessedMime = headerInfo.mime !== 'application/octet-stream' ? headerInfo.mime : 'image/png';
+      dataUriSource = uint8ArrayToDataUrl(rawBytes, guessedMime);
+    }
+    const res = formatImageDataUriOutput(dataUriSource, wrapper, sourceName);
     const textBytes = new TextEncoder().encode(res.formatted);
     if (onProgress) onProgress(100);
     return {
@@ -3077,11 +3187,13 @@ export async function executeImageStudioTool(
     ascii.rows.forEach((row, rIdx) => {
       ctx.fillText(row.map((cell) => cell.char).join(''), pad, pad + rIdx * fontH);
     });
-    const url = c.toDataURL('image/png');
+    const outBlob = await canvasToBlobAsync(c, 'image/png');
+    const outBytes = await blobToUint8Array(outBlob);
+    const url = blobToPreviewUrl(outBlob, outBytes, 'image/png');
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
+      outputBytes: outBytes,
       mimeType: 'image/png',
       fileName: `${baseName}_${style}_ascii.png`,
       width: c.width,
@@ -3118,11 +3230,13 @@ export async function executeImageStudioTool(
     c.height = srcH;
     const ctx = c.getContext('2d')!;
     ctx.putImageData(new ImageData(new Uint8ClampedArray(enc.stegoRgba), srcW, srcH), 0, 0);
-    const url = c.toDataURL('image/png');
+    const outBlob = await canvasToBlobAsync(c, 'image/png');
+    const outBytes = await blobToUint8Array(outBlob);
+    const url = blobToPreviewUrl(outBlob, outBytes, 'image/png');
     if (onProgress) onProgress(100);
     return {
       outputDataUrl: url,
-      outputBytes: dataUrlToUint8Array(url),
+      outputBytes: outBytes,
       mimeType: 'image/png',
       fileName: `${baseName}_stego_lsb.png`,
       width: srcW,

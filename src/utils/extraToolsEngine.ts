@@ -2778,4 +2778,66 @@ export function inspectAsciiUnicodeCharacters(input: string): UnicodeInspectorRe
   };
 }
 
+/**
+ * Parses Coinbase v2 exchange-rates API response (`{ data: { rates: Record<string, string|number> } }`).
+ */
+export function parseCoinbaseExchangeRatesPayload(payload: any): Record<string, number> {
+  const ratesObj = payload?.data?.rates;
+  if (!ratesObj || typeof ratesObj !== 'object') return {};
+  const out: Record<string, number> = {};
+  for (const [code, rawVal] of Object.entries(ratesObj)) {
+    const val = typeof rawVal === 'number' ? rawVal : Number(rawVal);
+    if (/^[A-Za-z]{3,5}$/.test(code) && Number.isFinite(val) && val > 0) {
+      out[code.toUpperCase()] = val;
+    }
+  }
+  return out;
+}
+
+/**
+ * Parses multi-provider USD reference FX feeds (`{ rates }` or `{ usd }`).
+ */
+export function parseUsdRatesMapPayload(payload: any): Record<string, number> {
+  const mapObj =
+    payload?.rates && typeof payload.rates === 'object'
+      ? payload.rates
+      : payload?.usd && typeof payload.usd === 'object'
+      ? payload.usd
+      : null;
+  if (!mapObj) return {};
+  const out: Record<string, number> = {};
+  for (const [code, rawVal] of Object.entries(mapObj)) {
+    const val = typeof rawVal === 'number' ? rawVal : Number(rawVal);
+    if (/^[A-Za-z]{3}$/.test(code) && Number.isFinite(val) && val > 0) {
+      out[code.toUpperCase()] = val;
+    }
+  }
+  return out;
+}
+
+/**
+ * Priority merge for Currency Converter (#05):
+ * Baseline < Daily Reference Feeds (150+ currencies) < Coinbase Intraday Spot Rates.
+ */
+export function mergeIntradayAndReferenceFxRates(
+  baseRates: Record<string, number>,
+  dailyReferenceRates: Record<string, number>,
+  coinbaseIntradayRates: Record<string, number>
+): Record<string, number> {
+  const merged: Record<string, number> = { ...baseRates };
+  for (const [k, v] of Object.entries(dailyReferenceRates)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      merged[k.toUpperCase()] = v;
+    }
+  }
+  for (const [k, v] of Object.entries(coinbaseIntradayRates)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      merged[k.toUpperCase()] = v;
+    }
+  }
+  merged.USD = 1.0;
+  return merged;
+}
+
+
 

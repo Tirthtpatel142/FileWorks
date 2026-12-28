@@ -25,7 +25,6 @@ self.addEventListener('install', (event) => {
           CORE_SHELL_ASSETS.map((relUrl) => cache.add(new Request(relUrl, { cache: 'reload' })))
         )
       )
-      .then(() => self.skipWaiting())
   );
 });
 

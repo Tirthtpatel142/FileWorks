@@ -32,11 +32,24 @@ export function computePdfFingerprint(bytes: Uint8Array): string {
   return `${len}:${h.toString(16)}`;
 }
 
-export async function getCachedPdfDocument(bytes: Uint8Array): Promise<{
+function hashCacheKeySecret(secret: string): string {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < secret.length; i++) {
+    h ^= secret.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h.toString(16);
+}
+
+export async function getCachedPdfDocument(
+  bytes: Uint8Array,
+  password?: string
+): Promise<{
   fingerprint: string;
   doc: CachedPdfProxy;
 }> {
-  const fingerprint = computePdfFingerprint(bytes);
+  const baseFp = computePdfFingerprint(bytes);
+  const fingerprint = password ? `${baseFp}:pw:${hashCacheKeySecret(password)}` : baseFp;
   const existing = docCache.get(fingerprint);
   if (existing) {
     docCache.delete(fingerprint);
@@ -49,7 +62,7 @@ export async function getCachedPdfDocument(bytes: Uint8Array): Promise<{
     }
   }
 
-  const loadPromise = loadPdfjsDocument(bytes);
+  const loadPromise = loadPdfjsDocument(bytes, password);
   docCache.set(fingerprint, loadPromise);
 
   if (docCache.size > DOC_CACHE_MAX) {
@@ -111,15 +124,17 @@ export async function renderCachedPdfPageDataUrl(
   bytes: Uint8Array,
   pageNum: number,
   targetWidthPx = 360,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  password?: string
 ): Promise<CachedPageRender | null> {
   if (typeof document === 'undefined' || !bytes || bytes.byteLength === 0) return null;
-  const fingerprint = computePdfFingerprint(bytes);
+  const baseFp = computePdfFingerprint(bytes);
+  const fingerprint = password ? `${baseFp}:pw:${hashCacheKeySecret(password)}` : baseFp;
   const bucketW = Math.max(120, Math.round(targetWidthPx / 40) * 40);
   const cached = getCachedPageRender(fingerprint, pageNum, bucketW, 0);
   if (cached) return cached;
 
-  const { doc } = await getCachedPdfDocument(bytes);
+  const { doc } = await getCachedPdfDocument(bytes, password);
   if (signal?.aborted) return null;
   const safePage = Math.max(1, Math.min(doc.numPages || 1, pageNum));
   const page = await doc.getPage(safePage);

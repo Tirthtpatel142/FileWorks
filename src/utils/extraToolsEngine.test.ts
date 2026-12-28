@@ -486,3 +486,52 @@ test('resolveFirebaseConfig falls back to firebase-applet-config.json when VITE_
   assert.equal(isFirebaseConfigured, true);
   assert.equal(firebaseProjectId, appletJson.projectId);
 });
+
+test('parseCoinbaseExchangeRatesPayload and mergeIntradayAndReferenceFxRates prioritize Coinbase intraday rates while retaining 150+ fallback currencies', async () => {
+  const {
+    parseCoinbaseExchangeRatesPayload,
+    parseUsdRatesMapPayload,
+    mergeIntradayAndReferenceFxRates,
+  } = await import('./extraToolsEngine');
+
+  const coinbaseRates = parseCoinbaseExchangeRatesPayload({
+    data: {
+      currency: 'USD',
+      rates: {
+        USD: '1',
+        INR: '93.41',
+        EUR: '0.9182',
+        BTC: '0.000011',
+        invalid: 'NaN',
+      },
+    },
+  });
+  assert.ok(coinbaseRates);
+  assert.equal(coinbaseRates.INR, 93.41);
+  assert.equal(coinbaseRates.EUR, 0.9182);
+  assert.equal(coinbaseRates.BTC, 0.000011);
+  assert.equal(coinbaseRates.invalid, undefined);
+
+  const dailyRates = parseUsdRatesMapPayload({
+    rates: {
+      USD: 1,
+      INR: 94.26, // stale daily reference that intraday Coinbase should beat
+      NPR: 149.45,
+      XOF: 602.1,
+    },
+  });
+  assert.ok(dailyRates);
+  assert.equal(dailyRates.NPR, 149.45);
+
+  const merged = mergeIntradayAndReferenceFxRates(
+    { USD: 1, INR: 93.41, AED: 3.6725 },
+    dailyRates,
+    coinbaseRates
+  );
+  assert.equal(merged.INR, 93.41, 'Intraday Coinbase rate must override stale daily reference feed');
+  assert.equal(merged.EUR, 0.9182);
+  assert.equal(merged.NPR, 149.45, 'Daily reference feed fills minor currencies missing from Coinbase');
+  assert.equal(merged.XOF, 602.1);
+  assert.equal(merged.AED, 3.6725, 'Baseline covers offline fallbacks cleanly');
+});
+

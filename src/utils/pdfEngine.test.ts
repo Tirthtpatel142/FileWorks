@@ -378,3 +378,41 @@ test('pdf-27-html-to-pdf prioritizes uploaded HTML over default htmlSource, deco
   assert.equal(textRes.looksLikeScannedPdf, false);
 });
 
+test('loadPdfjsDocument enforces PasswordException / PdfPasswordError states and unlocks #31 encrypted PDFs with correct password', async () => {
+  const { loadPdfjsDocument, PdfPasswordError, classifyPdfPasswordError } = await import('./pdfjsHelper');
+
+  assert.equal(classifyPdfPasswordError({ name: 'PasswordException', code: 1 }), 'need');
+  assert.equal(classifyPdfPasswordError({ name: 'PasswordException', code: 2 }), 'incorrect');
+  assert.equal(classifyPdfPasswordError(new PdfPasswordError('need')), 'need');
+  assert.equal(classifyPdfPasswordError(new PdfPasswordError('incorrect')), 'incorrect');
+
+  const sampleDoc = await PDFDocument.create();
+  sampleDoc.addPage([595, 842]);
+  sampleDoc.addPage([595, 842]);
+  const plainBytes = await sampleDoc.save();
+
+  const encryptedRes = await executePdfStudioTool(
+    'pdf-31-encrypt',
+    [{ name: 'secret.pdf', bytes: plainBytes }],
+    { userPassword: 'secret', ownerPassword: 'owner' }
+  );
+
+  // Opening without password triggers NEED_PASSWORD ('need')
+  await assert.rejects(
+    () => loadPdfjsDocument(encryptedRes.outputBytes),
+    (err: unknown) => err instanceof PdfPasswordError && err.reason === 'need'
+  );
+
+  // Opening with wrong password triggers INCORRECT_PASSWORD ('incorrect')
+  await assert.rejects(
+    () => loadPdfjsDocument(encryptedRes.outputBytes, 'wrong-password'),
+    (err: unknown) => err instanceof PdfPasswordError && err.reason === 'incorrect'
+  );
+
+  // Opening with exact password unlocks and exposes real page count
+  const unlockedDoc = await loadPdfjsDocument(encryptedRes.outputBytes, 'secret');
+  assert.equal(unlockedDoc.numPages, 2);
+  await (unlockedDoc as unknown as { destroy?: () => Promise<void> }).destroy?.();
+});
+
+

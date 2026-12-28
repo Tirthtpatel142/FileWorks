@@ -35,10 +35,15 @@ export class StudioErrorBoundary extends React.Component<
 
   handleRetry = async () => {
     if (this.state.errorMessage && isChunkLoadError(this.state.errorMessage)) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        this.setState({
+          hasError: true,
+          errorMessage: 'Network appears offline — reconnect and tap Retry to resume.',
+        });
+        return;
+      }
       const reloaded = await recoverFromStaleChunkOnce();
       if (reloaded) return;
-      window.location.reload();
-      return;
     }
     this.setState({ hasError: false, errorMessage: null });
   };

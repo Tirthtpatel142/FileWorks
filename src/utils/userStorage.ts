@@ -194,8 +194,13 @@ function openWorkspaceDb(): Promise<IDBDatabase | null> {
   });
 }
 
-const MAX_PERSISTED_ITEM_BYTES = 4 * 1024 * 1024;
+const MAX_PERSISTED_ITEM_BYTES = 3 * 1024 * 1024;
 const MAX_PERSISTED_SNAPSHOT_BYTES = 15 * 1024 * 1024;
+
+function stripBlobUrl(url: any): string | undefined {
+  if (typeof url !== 'string' || !url || url.startsWith('blob:')) return undefined;
+  return url.length <= MAX_PERSISTED_ITEM_BYTES ? url : undefined;
+}
 
 function compactSnapshotForPersistence(snapshot: UserWorkspaceSnapshot): UserWorkspaceSnapshot {
   let remainingBudget = MAX_PERSISTED_SNAPSHOT_BYTES;
@@ -214,9 +219,12 @@ function compactSnapshotForPersistence(snapshot: UserWorkspaceSnapshot): UserWor
       if (!item || typeof item !== 'object') return item;
       const pdfBytesLen = item.pdfBytes?.byteLength || 0;
       const rawBytesLen = item.rawBytes?.byteLength || 0;
-      const dataUrlLen = typeof item.imageDataUrl === 'string' ? item.imageDataUrl.length : 0;
+      const cleanImgUrl = stripBlobUrl(item.imageDataUrl);
+      const dataUrlLen = cleanImgUrl ? cleanImgUrl.length : 0;
       const estLen = Math.max(pdfBytesLen, rawBytesLen, dataUrlLen);
-      if (canKeepBlob(estLen)) return item;
+      if (canKeepBlob(estLen)) {
+        return cleanImgUrl === item.imageDataUrl ? item : { ...item, imageDataUrl: cleanImgUrl };
+      }
       return {
         ...item,
         pdfBytes: undefined,
@@ -230,7 +238,10 @@ function compactSnapshotForPersistence(snapshot: UserWorkspaceSnapshot): UserWor
   const compactCompletedOutputs = (snapshot.completedOutputs || []).slice(0, 30).map((item) => {
     if (!item || typeof item !== 'object') return item;
     const len = item.outputBytes?.byteLength || 0;
-    if (canKeepBlob(len)) return item;
+    const cleanImgUrl = stripBlobUrl(item.imageDataUrl);
+    if (canKeepBlob(len)) {
+      return cleanImgUrl === item.imageDataUrl ? item : { ...item, imageDataUrl: cleanImgUrl };
+    }
     return {
       ...item,
       outputBytes: new Uint8Array(0),
@@ -241,7 +252,10 @@ function compactSnapshotForPersistence(snapshot: UserWorkspaceSnapshot): UserWor
   const compactImportedHistory = (snapshot.importedHistory || []).slice(0, 30).map((item) => {
     if (!item || typeof item !== 'object') return item;
     const len = item.bytes?.byteLength || 0;
-    if (canKeepBlob(len)) return item;
+    const cleanImgUrl = stripBlobUrl(item.imageDataUrl);
+    if (canKeepBlob(len)) {
+      return cleanImgUrl === item.imageDataUrl ? item : { ...item, imageDataUrl: cleanImgUrl };
+    }
     return {
       ...item,
       bytes: new Uint8Array(0),

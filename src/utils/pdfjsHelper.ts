@@ -20,7 +20,37 @@ export async function getPdfjsLib() {
   return pdfjs;
 }
 
-export async function loadPdfjsDocument(bytes: Uint8Array) {
+export class PdfPasswordError extends Error {
+  readonly reason: 'need' | 'incorrect';
+  constructor(reason: 'need' | 'incorrect', message?: string) {
+    super(
+      message ||
+        (reason === 'incorrect'
+          ? 'Incorrect password. Please try again.'
+          : 'This PDF is password-protected.')
+    );
+    this.name = 'PasswordException';
+    this.reason = reason;
+  }
+}
+
+export function classifyPdfPasswordError(err: unknown): 'need' | 'incorrect' | null {
+  if (!err) return null;
+  if (err instanceof PdfPasswordError) return err.reason;
+  const anyErr = err as any;
+  const code = Number(anyErr?.code);
+  if (code === 2) return 'incorrect';
+  if (code === 1) return 'need';
+  const name = String(anyErr?.name || '');
+  const msg = String(anyErr?.message || err || '').toLowerCase();
+  if (name === 'PasswordException' || msg.includes('password')) {
+    if (msg.includes('incorrect') || msg.includes('wrong')) return 'incorrect';
+    return 'need';
+  }
+  return null;
+}
+
+export async function loadPdfjsDocument(bytes: Uint8Array, password?: string) {
   const pdfjs = await getPdfjsLib();
   const useWorker =
     typeof window !== 'undefined' &&
@@ -31,12 +61,43 @@ export async function loadPdfjsDocument(bytes: Uint8Array) {
   const safeCopy = bytes.slice();
   const loadingTask = pdfjs.getDocument({
     data: safeCopy,
+    password: password || undefined,
     isEvalSupported: false,
     useWorkerFetch: false,
     disableWorker: !useWorker,
     verbosity: 0,
   } as any);
-  return await loadingTask.promise;
+
+  return await new Promise<Awaited<typeof loadingTask.promise>>((resolve, reject) => {
+    let settled = false;
+    loadingTask.onPassword = (_updatePassword: (pw: string) => void, reason: number) => {
+      if (settled) return;
+      settled = true;
+      const incorrectCode = (pdfjs as any).PasswordResponses?.INCORRECT_PASSWORD ?? 2;
+      const kind: 'need' | 'incorrect' = reason === incorrectCode || reason === 2 ? 'incorrect' : 'need';
+      void Promise.resolve(loadingTask.destroy()).catch(() => {});
+      reject(new PdfPasswordError(kind));
+    };
+
+    loadingTask.promise.then(
+      (doc) => {
+        if (!settled) {
+          settled = true;
+          resolve(doc);
+        }
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        const pwKind = classifyPdfPasswordError(err);
+        if (pwKind) {
+          reject(new PdfPasswordError(pwKind, (err as any)?.message));
+        } else {
+          reject(err);
+        }
+      }
+    );
+  });
 }
 
 export async function destroyPdfjsDocument(
@@ -270,12 +331,13 @@ export async function extractPagesTextWithPdfjs(bytes: Uint8Array): Promise<stri
 export async function renderPdfThumbnailStrip(
   bytes: Uint8Array,
   maxPages = 16,
-  thumbWidthPx = 96
+  thumbWidthPx = 96,
+  password?: string
 ): Promise<Array<{ pageNumber: number; dataUrl: string }>> {
   if (typeof document === 'undefined') return [];
   let doc: Awaited<ReturnType<typeof loadPdfjsDocument>> | null = null;
   try {
-    doc = await loadPdfjsDocument(bytes);
+    doc = await loadPdfjsDocument(bytes, password);
     const limit = Math.min(doc.numPages || 1, maxPages);
     const thumbs: Array<{ pageNumber: number; dataUrl: string }> = [];
     for (let p = 1; p <= limit; p++) {
