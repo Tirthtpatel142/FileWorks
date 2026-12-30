@@ -25,7 +25,84 @@
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
   </head>
   <body class="bg-slate-50 text-slate-900 dark:bg-[#090D16] dark:text-slate-100 antialiased selection:bg-blue-600 selection:text-white">
-    <div id="root"></div>
+    <div id="root">
+      <div id="fw-boot-shell" style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;background:#070B14;color:#E2E8F0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;text-align:center;">
+        <div style="width:44px;height:44px;border-radius:14px;background:linear-gradient(135deg,#2563EB,#4F46E5);display:flex;align-items:center;justify-content:center;box-shadow:0 10px 30px rgba(37,99,235,0.35);margin-bottom:14px;">
+          <span style="width:18px;height:18px;border:2.5px solid rgba(255,255,255,0.28);border-top-color:#FFFFFF;border-radius:9999px;display:inline-block;animation:fw-spin 0.8s linear infinite;"></span>
+        </div>
+        <div style="font-size:16px;font-weight:700;letter-spacing:-0.01em;color:#F8FAFC;">FileWorks</div>
+        <div id="fw-boot-status" style="margin-top:6px;font-size:12px;color:#94A3B8;max-width:300px;line-height:1.45;">Loading offline PDF &amp; image studio...</div>
+        <pre id="fw-boot-error" style="display:none;margin-top:14px;padding:12px;border-radius:10px;background:rgba(244,63,94,0.12);border:1px solid rgba(244,63,94,0.35);color:#FDA4AF;font-size:11px;line-height:1.4;text-align:left;max-width:92vw;white-space:pre-wrap;word-break:break-word;"></pre>
+        <button id="fw-boot-retry" type="button" onclick="window.location.reload()" style="display:none;margin-top:12px;padding:8px 16px;border-radius:9999px;border:1px solid rgba(59,130,246,0.5);background:#2563EB;color:#FFFFFF;font-size:12px;font-weight:600;cursor:pointer;">Reload App</button>
+      </div>
+      <style>@keyframes fw-spin{to{transform:rotate(360deg);}}</style>
+    </div>
+    <script>
+      (function () {
+        // Lightweight WebView runtime polyfills for Android 11 / Chromium 83+
+        if (!Object.hasOwn) {
+          Object.hasOwn = function (obj, prop) {
+            return Object.prototype.hasOwnProperty.call(obj, prop);
+          };
+        }
+        if (typeof Promise !== 'undefined' && !Promise.withResolvers) {
+          Promise.withResolvers = function () {
+            var resolve, reject;
+            var promise = new Promise(function (res, rej) {
+              resolve = res;
+              reject = rej;
+            });
+            return { promise: promise, resolve: resolve, reject: reject };
+          };
+        }
+        if (!Array.prototype.at) {
+          Array.prototype.at = function (n) {
+            var k = n >= 0 ? n : this.length + n;
+            return k >= 0 && k < this.length ? this[k] : undefined;
+          };
+        }
+        if (!String.prototype.replaceAll) {
+          String.prototype.replaceAll = function (search, replacement) {
+            if (search instanceof RegExp) return this.replace(search, replacement);
+            return this.split(search).join(replacement);
+          };
+        }
+
+        function showBootError(title, detail) {
+          if (window.__fileworksBooted) return;
+          var statusEl = document.getElementById('fw-boot-status');
+          var errEl = document.getElementById('fw-boot-error');
+          var retryEl = document.getElementById('fw-boot-retry');
+          if (statusEl) statusEl.textContent = title || 'Startup error detected.';
+          if (errEl) {
+            errEl.style.display = 'block';
+            errEl.textContent = (detail || 'Unknown startup error') + '\nUA: ' + navigator.userAgent;
+          }
+          if (retryEl) retryEl.style.display = 'inline-block';
+        }
+
+        window.addEventListener('error', function (event) {
+          var msg = (event && (event.message || (event.error && event.error.message))) || 'Script error';
+          var loc = event && event.filename ? ' (' + event.filename + ':' + event.lineno + ')' : '';
+          showBootError('Unable to start FileWorks on this browser.', msg + loc);
+        });
+
+        window.addEventListener('unhandledrejection', function (event) {
+          var reason = event && event.reason;
+          var msg = (reason && (reason.message || String(reason))) || 'Unhandled promise rejection';
+          showBootError('Startup interrupted.', msg);
+        });
+
+        window.setTimeout(function () {
+          if (!window.__fileworksBooted) {
+            showBootError(
+              'FileWorks is taking longer than expected to load.',
+              'App scripts did not finish initializing within 8 seconds. Tap Reload App or update Android System WebView.'
+            );
+          }
+        }, 8000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

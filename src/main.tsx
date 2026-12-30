@@ -46,4 +46,8 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator && !detectCapa
   });
 }
 
+if (typeof window !== 'undefined') {
+  (window as unknown as { __fileworksBooted?: boolean }).__fileworksBooted = true;
+}
+
 createRoot(document.getElementById('root')!).render(<App />);
