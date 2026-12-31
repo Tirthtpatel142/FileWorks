@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://tirthtpatel142.github.io/FileWorks/sitemap.xml
