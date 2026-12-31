@@ -69,7 +69,7 @@ async function startServer() {
 
   // Bind port 3000 immediately on startup so cold readiness probes never time out
   const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Forma Studio server listening on http://localhost:${PORT}`);
+    console.log(`FileWorks server listening on http://localhost:${PORT}`);
   });
   server.on('error', (err) => {
     console.error('Server listen error:', err);
@@ -80,7 +80,7 @@ async function startServer() {
   // 1. Health & API v1 Status (Tool #59 API Access Control)
   app.get('/api/v1/status', (_req, res) => {
     res.json({
-      service: 'Forma Studio API v1',
+      service: 'FileWorks API v1',
       status: 'nominal',
       pdfToolsCount: PDF_TOOLS.length,
       imageToolGroupsCount: IMAGE_TOOLS.length,
@@ -205,7 +205,7 @@ async function startServer() {
       const ai = await getAiClient();
       if (!ai) {
         return res.json({
-          text: extractedText || 'Forma Studio OCR Layer — Sample extracted text ready for searchable PDF indexing.',
+          text: extractedText || 'FileWorks OCR Layer — Sample extracted text ready for searchable PDF indexing.',
           markdown: `# Extracted Document\n\n${extractedText || 'Sample OCR extracted content.'}`,
           engine: 'local-heuristic-fallback',
         });
@@ -329,7 +329,7 @@ async function startServer() {
       const ai = await getAiClient();
       if (!ai || !text.trim()) {
         return res.json({
-          suggestedName: `${datePrefix}_${fallbackSlug || 'Forma_Document'}.pdf`,
+          suggestedName: `${datePrefix}_${fallbackSlug || 'FileWorks_Document'}.pdf`,
           engine: 'heading-heuristic',
         });
       }
@@ -438,7 +438,7 @@ async function startServer() {
       try {
         const response = await fetch(targetUrl, {
           signal: controller.signal,
-          headers: { 'User-Agent': 'FormaStudio-PDF-Bot/1.0' },
+          headers: { 'User-Agent': 'FileWorks-PDF-Bot/1.0' },
         });
         clearTimeout(timeout);
         const html = await response.text();
@@ -462,7 +462,7 @@ async function startServer() {
         res.json({
           url: targetUrl,
           title: `Web Snapshot: ${targetUrl}`,
-          textContent: `Live Web Snapshot Report for ${targetUrl}\nCaptured by Forma Studio URL-to-PDF Engine at ${new Date().toISOString()}.`,
+          textContent: `Live Web Snapshot Report for ${targetUrl}\nCaptured by FileWorks URL-to-PDF Engine at ${new Date().toISOString()}.`,
           capturedAt: new Date().toISOString(),
         });
       }

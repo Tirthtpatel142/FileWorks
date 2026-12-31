@@ -1,20 +1,16 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# FileWorks
 
-# Run and deploy your AI Studio app
+Unified PDF Studio (66 Tools), Image Studio (60 Tools & 310+ Filters), and Calculator & Converter Studio (44 Tools) — running on-device via WebAssembly, Web Workers, HTML5 Canvas, PWA, and Standalone Offline Android APK.
 
-This contains everything you need to run your app locally.
-
-View your app in AI Studio: https://ai.studio/apps/7c283a20-44f6-4937-8a56-09ec501f72be
+- **Live Web & PWA:** https://tirthtpatel142.github.io/FileWorks/
+- **Android APK Releases:** https://github.com/Tirthtpatel142/FileWorks/releases
 
 ## Run Locally
 
-**Prerequisites:**  Node.js
-
+**Prerequisites:** Node.js 20+
 
 1. Install dependencies:
    `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
+2. Set `GEMINI_API_KEY` in `.env.local` (optional for AI tools)
 3. Run the app:
    `npm run dev`

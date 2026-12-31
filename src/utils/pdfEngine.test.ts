@@ -139,7 +139,7 @@ test('Rotate (#6 preset & custom 45°), Certify (#37), Extract Text (#49), Flatt
 
   // #37 Certify PDF
   const certified = await executePdfStudioTool('pdf-37-certify', singleFile, {
-    authority: 'Forma Studio Trust Root CA',
+    authority: 'FileWorks Trust Root CA',
     lockAfterCertify: true,
   });
   assert.equal(certified.mimeType, 'application/pdf');
@@ -164,7 +164,7 @@ test('Rotate (#6 preset & custom 45°), Certify (#37), Extract Text (#49), Flatt
     title: 'Custom Audit Spec',
     author: 'Engineering QA',
     subject: 'Verification',
-    keywords: 'pdf,qa,forma',
+    keywords: 'pdf,qa,fileworks',
   });
   const loadedMeta = await PDFDocument.load(meta.outputBytes);
   assert.equal(loadedMeta.getTitle(), 'Custom Audit Spec');
@@ -173,7 +173,7 @@ test('Rotate (#6 preset & custom 45°), Certify (#37), Extract Text (#49), Flatt
   // #58 Header & Footer Stamping
   const hf = await executePdfStudioTool('pdf-58-header-footer', singleFile, {
     headerText: 'CONFIDENTIAL SPEC',
-    footerText: 'Forma Studio Revision 2',
+    footerText: 'FileWorks Revision 2',
     fontSize: 10,
   });
   assert.equal(hf.pageCount, 4);
@@ -258,7 +258,7 @@ test('Expanded PDF Studio Tools (#61 Insert Blank Pages, #62 Resize Pages, #63 T
   // #66 Standalone PDF Invoice & Receipt Builder (works without uploaded files!)
   const invoice = await executePdfStudioTool('pdf-66-invoice-generator', [], {
     invoiceNumber: 'INV-2026-9001',
-    vendorName: 'Forma Engineering',
+    vendorName: 'FileWorks Engineering',
     clientName: 'Global Client Corp',
     lineItemsText: 'Architecture Audit | 2 | 500\nSupport Plan | 1 | 250',
     taxPercent: 10,

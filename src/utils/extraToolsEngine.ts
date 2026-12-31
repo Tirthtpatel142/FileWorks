@@ -1,6 +1,6 @@
 /**
  * Pure, deterministic mathematical, financial, unit-conversion, chronological,
- * and anthropometric calculation engine for Forma Studio's 32 Extra Tools.
+ * and anthropometric calculation engine for FileWorks' Extra Tools.
  */
 
 export type AngleMode = 'DEG' | 'RAD';

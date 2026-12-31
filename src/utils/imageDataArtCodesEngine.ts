@@ -470,7 +470,7 @@ export function decodeLsbStegoRgba(
   if (magicStr !== STEGO_MAGIC) {
     return {
       valid: false,
-      error: 'No LSB secret message found in this image (missing FORMA LSB signature). Note: lossy JPG compression destroys LSB data; always use the lossless Stego PNG.',
+      error: 'No LSB secret message found in this image (missing FileWorks LSB signature). Note: lossy JPG compression destroys LSB data; always use the lossless Stego PNG.',
       message: '',
       encrypted: false,
       byteLength: 0,
@@ -540,7 +540,7 @@ const CODE128_PATTERNS: string[] = [
 export function encodeCode128Bars(input: string): { valid: boolean; error?: string; bits: string; cleanText: string } {
   const cleanText = input.trim();
   if (!cleanText) {
-    return { valid: false, error: 'Enter ASCII text (e.g., FORMA-2026) to generate a Code128 barcode.', bits: '', cleanText: '' };
+    return { valid: false, error: 'Enter ASCII text (e.g., FILEWORKS-2026) to generate a Code128 barcode.', bits: '', cleanText: '' };
   }
   for (let i = 0; i < cleanText.length; i++) {
     const code = cleanText.charCodeAt(i);

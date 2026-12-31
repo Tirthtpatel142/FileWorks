@@ -483,7 +483,7 @@ button:hover .icon-gear-spin {
 
 /* ==========================================================================
    LIQUID GLASS "04 — NAME PILL" THEME-MATCHED SURFACES & SPRING SHEEN
-   Uses strictly Forma Studio's native Blue / Indigo / Emerald / Slate tokens.
+   Uses strictly FileWorks' native Blue / Indigo / Emerald / Slate tokens.
    ========================================================================== */
 
 .liquid-glass-pill-blue {
@@ -784,7 +784,7 @@ body,
 
 /* ==========================================================================
    LIQUID GLASS FLOWING WAVES, MAGNIFYING THEME BUBBLE & FOCUS RINGS
-   Strictly uses Forma Studio's native Blue / Indigo / Sky / Slate tokens.
+   Strictly uses FileWorks' native Blue / Indigo / Sky / Slate tokens.
    ========================================================================== */
 
 @keyframes liquid-wave-drift {

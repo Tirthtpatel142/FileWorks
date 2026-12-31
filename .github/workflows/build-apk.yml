@@ -113,7 +113,7 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: Align, Sign (v1/v2/v3) & Verify Release APK (forma-studio.apk)
+      - name: Align, Sign (v1/v2/v3) & Verify Release APK (fileworks.apk)
         run: |
           mkdir -p apk-dist android/signing
           RAW_APK=$(find android/app/build/outputs/apk/release -type f -name "*.apk" | head -n 1 || true)
@@ -157,7 +157,7 @@ jobs:
           test -x "$APKSIGNER_BIN"
 
           echo "=== 1. Aligning APK (zipalign -p -f -v 4) ==="
-          "$ZIPALIGN_BIN" -p -f -v 4 "$RAW_APK" apk-dist/forma-studio-aligned.apk
+          "$ZIPALIGN_BIN" -p -f -v 4 "$RAW_APK" apk-dist/fileworks-aligned.apk
 
           echo "=== 2. Signing APK with apksigner (v1 + v2 + v3) ==="
           "$APKSIGNER_BIN" sign \
@@ -168,29 +168,39 @@ jobs:
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
-            --out apk-dist/forma-studio.apk \
-            apk-dist/forma-studio-aligned.apk
-          rm -f apk-dist/forma-studio-aligned.apk
+            --out apk-dist/fileworks.apk \
+            apk-dist/fileworks-aligned.apk
+          rm -f apk-dist/fileworks-aligned.apk
 
           echo "=== 3. Verifying Binary Format, Size, Zipalign & APK Signatures ==="
-          file apk-dist/forma-studio.apk
-          APK_BYTES=$(wc -c < apk-dist/forma-studio.apk)
+          file apk-dist/fileworks.apk
+          APK_BYTES=$(wc -c < apk-dist/fileworks.apk)
           echo "Final APK size: $APK_BYTES bytes"
           test "$APK_BYTES" -gt 500000
-          if file apk-dist/forma-studio.apk | grep -qiE "HTML|ASCII text|XML"; then
+          if file apk-dist/fileworks.apk | grep -qiE "HTML|ASCII text|XML"; then
             echo "ERROR: APK is text/HTML instead of real Android ZIP binary!"
             exit 1
           fi
-          "$ZIPALIGN_BIN" -c -v -p 4 apk-dist/forma-studio.apk
-          "$APKSIGNER_BIN" verify --verbose --print-certs apk-dist/forma-studio.apk
-          ls -lh apk-dist/forma-studio.apk
+          "$ZIPALIGN_BIN" -c -v -p 4 apk-dist/fileworks.apk
+          "$APKSIGNER_BIN" verify --verbose --print-certs apk-dist/fileworks.apk
+          ls -lh apk-dist/fileworks.apk
 
       - name: Upload APK Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
           name: fileworks-android-apk
-          path: apk-dist/forma-studio.apk
+          path: apk-dist/fileworks.apk
           retention-days: 90
+
+      - name: Clean Legacy APK Asset Name on Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          gh release delete-asset latest forma-studio.apk -R "${{ github.repository }}" --yes 2>/dev/null || true
+          if [ -n "$INPUT_TAG" ]; then
+            gh release delete-asset "$INPUT_TAG" forma-studio.apk -R "${{ github.repository }}" --yes 2>/dev/null || true
+          fi
 
       - name: Publish Latest APK to GitHub Releases
         uses: softprops/action-gh-release@v2
@@ -201,13 +211,13 @@ jobs:
           body: |
             Always up-to-date **Standalone Offline Capacitor Android APK** for **FileWorks** (runs natively inside an isolated offline Android app window with zero Chrome browser launch).
 
-            - **Direct Latest Download:** `forma-studio.apk`
+            - **Direct Latest Download:** `fileworks.apk`
             - **App Package ID:** `app.fileworks.twa`
             - **Signing SHA-256 Fingerprint:**
             ```
             ${{ env.APK_SHA256 }}
             ```
-          files: apk-dist/forma-studio.apk
+          files: apk-dist/fileworks.apk
           make_latest: true
           fail_on_unmatched_files: true
         env:
@@ -229,7 +239,7 @@ jobs:
             else
               printf 'FileWorks `%s` release built from commit `%s`.\n\n' "$INPUT_TAG" "${GITHUB_SHA}"
             fi
-            printf '%s\n' "- **Standalone Offline Android APK:** \`forma-studio.apk\`"
+            printf '%s\n' "- **Standalone Offline Android APK:** \`fileworks.apk\`"
             printf '%s\n' "- **App Package ID:** \`app.fileworks.twa\`"
             printf '%s\n' "- **Signing SHA-256 Fingerprint:**"
             printf '```\n%s\n```\n' "${APK_SHA256}"
@@ -243,9 +253,10 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: ${{ steps.version_meta.outputs.title }}
           body_path: /tmp/version-release-notes.md
-          files: apk-dist/forma-studio.apk
+          files: apk-dist/fileworks.apk
           make_latest: false
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
 

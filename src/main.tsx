@@ -19,7 +19,7 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator && !detectCapa
   window.addEventListener('load', () => {
     const emitUpdateAvailable = (waitingWorker: ServiceWorker) => {
       window.dispatchEvent(
-        new CustomEvent('forma-sw-update-available', { detail: { waitingWorker } })
+        new CustomEvent('fileworks-sw-update-available', { detail: { waitingWorker } })
       );
     };
 

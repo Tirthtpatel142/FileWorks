@@ -274,7 +274,7 @@ test('Calculator & Converter Encoding & Ciphers (#39–#43) round-trip accuratel
 
   // #39 Text <-> Binary / Decimal / Hex / Octal
   const binEnc = translateTextBinaryHexOctal({
-    input: 'Forma',
+    input: 'FileWorks',
     mode: 'text-to-code',
     format: 'binary',
     delimiter: 'space',
@@ -282,7 +282,10 @@ test('Calculator & Converter Encoding & Ciphers (#39–#43) round-trip accuratel
     padLeadingZeros: true,
   });
   assert.equal(binEnc.error, undefined);
-  assert.equal(binEnc.output, '01000110 01101111 01110010 01101101 01100001');
+  assert.equal(
+    binEnc.output,
+    '01000110 01101001 01101100 01100101 01010111 01101111 01110010 01101011 01110011'
+  );
   const binDec = translateTextBinaryHexOctal({
     input: binEnc.output,
     mode: 'auto-detect',
@@ -291,7 +294,7 @@ test('Calculator & Converter Encoding & Ciphers (#39–#43) round-trip accuratel
     useUtf8: true,
     padLeadingZeros: true,
   });
-  assert.equal(binDec.output, 'Forma');
+  assert.equal(binDec.output, 'FileWorks');
 
   // #40 Morse Code Translator
   const morseEnc = translateMorseCode({
@@ -328,7 +331,7 @@ test('Calculator & Converter Encoding & Ciphers (#39–#43) round-trip accuratel
 
   // #42 Base64 / URL / HTML Entities
   const b64Enc = encodeDecodeBase64UrlHtml({
-    input: 'Forma Studio ✓',
+    input: 'FileWorks ✓',
     format: 'base64',
     mode: 'encode',
     urlSafeBase64: false,
@@ -340,7 +343,7 @@ test('Calculator & Converter Encoding & Ciphers (#39–#43) round-trip accuratel
     mode: 'decode',
     urlSafeBase64: false,
   });
-  assert.equal(b64Dec.output, 'Forma Studio ✓');
+  assert.equal(b64Dec.output, 'FileWorks ✓');
 
   // #43 ASCII & Unicode Character Inspector
   const uni = inspectAsciiUnicodeCharacters('A🚀');
@@ -394,10 +397,10 @@ test('Image Studio Data, Art & Codes (#56–#60) pure algorithms round-trip accu
   assert.equal(decodedStego.message, 'Top Secret Coordinate 42');
 
   // #60 Code128 Barcode SVG
-  const barcode = buildCode128SvgString('FORMA-169', 320, '#000000', '#FFFFFF');
+  const barcode = buildCode128SvgString('FILEWORKS-169', 320, '#000000', '#FFFFFF');
   assert.equal(barcode.valid, true);
   assert.ok(barcode.svg.includes('<svg'));
-  assert.ok(barcode.svg.includes('FORMA-169'));
+  assert.ok(barcode.svg.includes('FILEWORKS-169'));
 });
 
 test('browserCapabilities formats completion notifications and gracefully handles headless clipboard & notifications', async () => {

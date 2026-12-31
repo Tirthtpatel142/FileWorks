@@ -1777,7 +1777,7 @@ function FileWorksWorkspace() {
       if (resolution.available) {
         const a = document.createElement('a');
         a.href = resolution.downloadUrl;
-        a.download = 'forma-studio.apk';
+        a.download = 'fileworks.apk';
         a.rel = 'noopener noreferrer';
         document.body.appendChild(a);
         a.click();
@@ -1925,8 +1925,8 @@ function FileWorksWorkspace() {
         setSwWaitingWorker(detail.waitingWorker);
       }
     };
-    window.addEventListener('forma-sw-update-available', onSwUpdate);
-    return () => window.removeEventListener('forma-sw-update-available', onSwUpdate);
+    window.addEventListener('fileworks-sw-update-available', onSwUpdate);
+    return () => window.removeEventListener('fileworks-sw-update-available', onSwUpdate);
   }, []);
 
   // Section 5 Independent Center Pane Scroll Progress Hairline Handler (rAF + direct DOM transform; zero React re-renders)

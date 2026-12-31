@@ -15,7 +15,7 @@ const AUTH_SYNC_STORAGE_KEY = 'forma_studio_auth_pulse_v1';
 
 export const CANONICAL_WEB_URL = 'https://tirthtpatel142.github.io/FileWorks/';
 export const ANDROID_APK_DOWNLOAD_URL =
-  'https://github.com/Tirthtpatel142/FileWorks/releases/latest/download/forma-studio.apk';
+  'https://github.com/Tirthtpatel142/FileWorks/releases/latest/download/fileworks.apk';
 export const GITHUB_RELEASES_PAGE_URL =
   'https://github.com/Tirthtpatel142/FileWorks/releases';
 export const GITHUB_APK_WORKFLOW_URL =
@@ -274,7 +274,7 @@ export async function resolveLatestAndroidApkRelease(): Promise<ApkReleaseResolu
         workflowUrl: GITHUB_APK_WORKFLOW_URL,
         message:
           resp.status === 404
-            ? 'No published Android APK release exists on GitHub yet. Push to main or trigger the Build APK workflow once to publish forma-studio.apk.'
+            ? 'No published Android APK release exists on GitHub yet. Push to main or trigger the Build APK workflow once to publish fileworks.apk.'
             : `GitHub Releases returned HTTP ${resp.status}. You can check Releases or build status directly below.`,
       };
     }
@@ -282,6 +282,7 @@ export async function resolveLatestAndroidApkRelease(): Promise<ApkReleaseResolu
     const data = await resp.json();
     const assets = Array.isArray(data?.assets) ? data.assets : [];
     const preferredApk =
+      assets.find((a: { name?: string }) => a?.name === 'fileworks.apk') ||
       assets.find((a: { name?: string }) => a?.name === 'forma-studio.apk') ||
       assets.find((a: { name?: string }) => String(a?.name || '').endsWith('.apk'));
 

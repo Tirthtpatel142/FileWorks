@@ -710,7 +710,7 @@ function formatInspectorBytes(bytes: number): string {
 
 /**
  * Section 1 — Android APK Download Fallback Modal
- * Shown when GitHub Releases doesn't host forma-studio.apk yet or network blocks GitHub API check.
+ * Shown when GitHub Releases doesn't host fileworks.apk yet or network blocks GitHub API check.
  */
 export const ApkDownloadFallbackModal: React.FC<{
   isOpen: boolean;
@@ -778,7 +778,7 @@ export const ApkDownloadFallbackModal: React.FC<{
                   </div>
                   <p className="text-[11px] text-amber-800/90 dark:text-amber-200/90">
                     {resolution?.message ||
-                      'Push the latest commits to main or trigger the Android APK workflow in GitHub Actions so GitHub publishes forma-studio.apk under Releases (latest).'}
+                      'Push the latest commits to main or trigger the Android APK workflow in GitHub Actions so GitHub publishes fileworks.apk under Releases (latest).'}
                   </p>
                 </div>
               </div>
