@@ -17,6 +17,22 @@ on:
       - "scripts/configure-capacitor-android.py"
       - ".github/workflows/build-apk.yml"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional version tag (e.g. v1.0.0) to publish as a separate release"
+        required: false
+        default: ""
+        type: string
+      release_title:
+        description: "Optional release title for release_tag"
+        required: false
+        default: ""
+        type: string
+      release_notes:
+        description: "Optional markdown notes for release_tag"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -196,3 +212,40 @@ jobs:
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare Versioned Release Metadata
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+        id: version_meta
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_TITLE: ${{ inputs.release_title }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          TITLE="${INPUT_TITLE:-FileWorks ${INPUT_TAG}}"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+          {
+            if [ -n "$INPUT_NOTES" ]; then
+              printf '%s\n\n' "$INPUT_NOTES"
+            else
+              printf 'FileWorks `%s` release built from commit `%s`.\n\n' "$INPUT_TAG" "${GITHUB_SHA}"
+            fi
+            printf '%s\n' "- **Standalone Offline Android APK:** \`forma-studio.apk\`"
+            printf '%s\n' "- **App Package ID:** \`app.fileworks.twa\`"
+            printf '%s\n' "- **Signing SHA-256 Fingerprint:**"
+            printf '```\n%s\n```\n' "${APK_SHA256}"
+          } > /tmp/version-release-notes.md
+
+      - name: Publish Versioned APK Release (Manual Request Only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ steps.version_meta.outputs.title }}
+          body_path: /tmp/version-release-notes.md
+          files: apk-dist/forma-studio.apk
+          make_latest: false
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
