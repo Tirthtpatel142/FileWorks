@@ -107,6 +107,7 @@ import {
   IndividualOutputFile,
   PdfVisualSheetMeta,
   buildPdfVisualMeta,
+  formatInvoiceCurrencyPrefix,
   InputFilePayload,
 } from './utils/pdfEngine';
 import {
@@ -134,6 +135,8 @@ import type {
 import { lazyWithRetry } from './utils/resilientLazy';
 import { computePdfFingerprint } from './utils/pdfPreviewCache';
 import { resolveInitialTabRoute, persistTabSessionRoute } from './utils/tabSessionRouting';
+import { getGuestProtectedImageProps } from './utils/guestGuard';
+import { normalizePdfToolParams } from './utils/toolParamAdapter';
 
 const ImageDataArtCodesWorkbench = lazyWithRetry(() =>
   import('./components/ImageDataArtCodesWorkbench').then((m) => ({
@@ -2952,6 +2955,26 @@ function FileWorksWorkspace() {
     pushToast('Processing canceled', 'info');
   };
 
+  const buildEffectivePdfParams = (
+    toolId: string,
+    rawParams: Record<string, any>
+  ): Record<string, any> => {
+    let stampImageBytes: Uint8Array | undefined;
+    if (toolId === 'pdf-42-add-image') {
+      const chosenStamp =
+        stampImages.find((s) => s.id === selectedStampImageId) || stampImages[0];
+      if (chosenStamp?.rawBytes && chosenStamp.rawBytes.byteLength > 0) {
+        stampImageBytes = chosenStamp.rawBytes;
+      } else if (chosenStamp?.imageDataUrl && chosenStamp.imageDataUrl.startsWith('data:')) {
+        stampImageBytes = dataUrlToUint8Array(chosenStamp.imageDataUrl);
+      }
+    }
+    return normalizePdfToolParams(toolId, rawParams, {
+      stampImageBytes,
+      auditLogs,
+    });
+  };
+
   const handleRunActiveTool = async () => {
     if (activeAbortRef.current) {
       activeAbortRef.current.abort();
@@ -3004,19 +3027,7 @@ function FileWorksWorkspace() {
           text: item.text,
         }));
 
-        const effectiveParams: Record<string, any> = { ...toolParams };
-        if (tid === 'pdf-42-add-image') {
-          const chosenStamp =
-            stampImages.find((s) => s.id === selectedStampImageId) || stampImages[0];
-          if (chosenStamp?.rawBytes) {
-            effectiveParams.stampImageBytes = chosenStamp.rawBytes;
-          } else if (chosenStamp?.imageDataUrl) {
-            effectiveParams.stampImageBytes = dataUrlToUint8Array(chosenStamp.imageDataUrl);
-          }
-        }
-        if (tid === 'pdf-60-log-viewer') {
-          effectiveParams.auditLogs = auditLogs;
-        }
+        const effectiveParams = buildEffectivePdfParams(tid, toolParams);
 
         if (controller.signal.aborted) return;
         const rawRes = await executePdfStudioTool(tid, selectedFilesPayload, effectiveParams);
@@ -3384,7 +3395,7 @@ function FileWorksWorkspace() {
           const singleOut = await executePdfStudioTool(
             tid,
             [{ name: item.name, bytes: item.pdfBytes || item.rawBytes || new Uint8Array(), text: item.text }],
-            { ...toolParams }
+            buildEffectivePdfParams(tid, toolParams)
           );
           const finalName = applyOutputFilenameRule(
             singleOut.fileName,
@@ -3888,7 +3899,11 @@ function FileWorksWorkspace() {
             }
           }
 
-          const out = await executePdfStudioTool(tool.id, filesPayload, params);
+          const out = await executePdfStudioTool(
+            tool.id,
+            filesPayload,
+            buildEffectivePdfParams(tool.id, params)
+          );
           currentBytes = out.outputBytes;
           currentName = out.fileName;
           currentMime = out.mimeType;
@@ -3988,12 +4003,78 @@ function FileWorksWorkspace() {
     }
   };
 
-  // Preview Handlers for History & Pipeline Outputs
+  // Preview & Rehydration Handlers for History & Pipeline Outputs
+  const resolveImportedHistoryBytes = async (item: ImportedHistoryItem): Promise<Uint8Array> => {
+    if (item.bytes && item.bytes.byteLength > 0) return item.bytes;
+
+    for (const list of Object.values(filesByToolId)) {
+      const match = list.find(
+        (f) =>
+          f.name === item.name &&
+          f.sizeBytes === item.sizeBytes &&
+          ((f.pdfBytes && f.pdfBytes.byteLength > 0) || (f.rawBytes && f.rawBytes.byteLength > 0))
+      );
+      if (match) {
+        return match.pdfBytes?.byteLength ? match.pdfBytes : match.rawBytes!;
+      }
+    }
+
+    const stampMatch = stampImages.find(
+      (f) => f.name === item.name && f.sizeBytes === item.sizeBytes && f.rawBytes && f.rawBytes.byteLength > 0
+    );
+    if (stampMatch?.rawBytes) return stampMatch.rawBytes;
+
+    if (item.kind === 'image' && item.imageDataUrl) {
+      try {
+        const resp = await fetch(item.imageDataUrl);
+        if (resp.ok) {
+          return new Uint8Array(await resp.arrayBuffer());
+        }
+      } catch {
+        // Ignore expired object URL
+      }
+    }
+
+    return new Uint8Array();
+  };
+
+  const inferImportedMimeType = (item: ImportedHistoryItem): string => {
+    const lower = item.name.toLowerCase();
+    if (item.kind === 'pdf' && lower.endsWith('.pdf')) return 'application/pdf';
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.svg')) return 'image/svg+xml';
+    if (lower.endsWith('.bmp')) return 'image/bmp';
+    if (lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.csv') || lower.endsWith('.log')) {
+      return 'text/plain;charset=utf-8';
+    }
+    return item.kind === 'pdf' ? 'application/pdf' : 'image/png';
+  };
+
+  const handleDownloadImportedItem = async (item: ImportedHistoryItem) => {
+    if (!requireAuthForAction('download or export files')) return;
+    let resolved = await resolveImportedHistoryBytes(item);
+    if (resolved.byteLength === 0 && item.text && !item.name.toLowerCase().endsWith('.pdf')) {
+      resolved = new TextEncoder().encode(item.text);
+    }
+    if (resolved.byteLength === 0) {
+      pushToast(
+        `Original file "${item.name}" (>2 MB) was evicted after reload to save storage. Please re-upload it directly.`,
+        'warning'
+      );
+      return;
+    }
+    triggerDownloadBytes(item.name, inferImportedMimeType(item), resolved);
+  };
+
   const handlePreviewImportedItem = async (item: ImportedHistoryItem) => {
+    const resolvedBytes = await resolveImportedHistoryBytes(item);
     if (item.kind === 'pdf') {
-      const header = new TextDecoder('latin1').decode(item.bytes.slice(0, 8));
+      const header = new TextDecoder('latin1').decode(resolvedBytes.slice(0, 8));
       if (header.startsWith('%PDF-')) {
-        await openFullScreenPdfModal(item.name, item.bytes);
+        await openFullScreenPdfModal(item.name, resolvedBytes);
         return;
       }
       setAssetPreviewModal({
@@ -4001,16 +4082,20 @@ function FileWorksWorkspace() {
         subtitle: `Imported Document (${item.sourceToolName})`,
         mimeType: 'text/plain',
         fileName: item.name,
-        bytes: item.bytes,
-        previewText: item.text || new TextDecoder('utf-8', { fatal: false }).decode(item.bytes),
+        bytes: resolvedBytes,
+        previewText:
+          item.text ||
+          (resolvedBytes.byteLength > 0
+            ? new TextDecoder('utf-8', { fatal: false }).decode(resolvedBytes)
+            : `Original binary (>2 MB) was evicted after reload to keep storage compact (${(item.sizeBytes / (1024 * 1024)).toFixed(2)} MB). Re-upload the PDF to preview pages.`),
       });
     } else {
       setAssetPreviewModal({
         title: item.name,
         subtitle: `Imported Image (${item.dimensions || 'Image Asset'})`,
-        mimeType: 'image/png',
+        mimeType: inferImportedMimeType(item),
         fileName: item.name,
-        bytes: item.bytes,
+        bytes: resolvedBytes,
         imageDataUrl: item.imageDataUrl,
       });
     }
@@ -4102,17 +4187,13 @@ function FileWorksWorkspace() {
         ? preferredTool
         : PDF_TOOLS.find((t) => t.id === item.sourceToolId) || PDF_TOOLS[1] || PDF_TOOLS[0];
     if (!fallbackTool) return;
-    let resolvedBytes = item.bytes;
-    if (resolvedBytes.byteLength === 0 && item.kind === 'image' && item.imageDataUrl?.startsWith('blob:')) {
-      try {
-        const resp = await fetch(item.imageDataUrl);
-        if (resp.ok) resolvedBytes = new Uint8Array(await resp.arrayBuffer());
-      } catch {
-        // fallback empty if blob expired
-      }
-    }
-    if (item.kind === 'pdf' && resolvedBytes.byteLength === 0) {
+    const resolvedBytes = await resolveImportedHistoryBytes(item);
+    if (item.kind === 'pdf' && resolvedBytes.byteLength === 0 && !item.text) {
       pushToast('Re-upload large PDF (>2 MB) directly; compact history keeps metadata only.', 'info');
+      return;
+    }
+    if (item.kind === 'image' && resolvedBytes.byteLength === 0 && !item.imageDataUrl) {
+      pushToast('Re-upload large image (>2 MB) directly; cached blob expired.', 'info');
       return;
     }
     const cloned: WorkspaceFileItem = {
@@ -5420,13 +5501,7 @@ function FileWorksWorkspace() {
                   logs={auditLogs}
                   onPreviewImported={handlePreviewImportedItem}
                   onSendImportedToTool={(item) => void handleSendImportedToTool(item)}
-                  onDownloadImported={(item) =>
-                    triggerDownloadBytes(
-                      item.name,
-                      item.kind === 'pdf' ? 'application/pdf' : 'application/octet-stream',
-                      item.bytes
-                    )
-                  }
+                  onDownloadImported={(item) => void handleDownloadImportedItem(item)}
                   onRemoveImported={(id) =>
                     setImportedHistory((prev) => prev.filter((item) => item.id !== id))
                   }
@@ -7128,13 +7203,16 @@ function FileWorksWorkspace() {
                       let sub = 0;
                       for (const line of lines) {
                         const parts = line.split('|').map((s) => s.trim());
-                        const qty = Number(parts[1] || 1) || 1;
-                        const rate = Number(parts[2] || 0) || 0;
+                        const rawQty = parts[1] !== undefined && parts[1] !== '' ? Number(parts[1]) : 1;
+                        const qty = Number.isFinite(rawQty) ? Math.max(0, rawQty) : 1;
+                        const rawPrice = parts[2] !== undefined && parts[2] !== '' ? Number(parts[2]) : 0;
+                        const rate = Number.isFinite(rawPrice) ? Math.max(0, rawPrice) : 0;
                         sub += qty * rate;
                       }
-                      const taxPct = Math.max(0, Number(toolParams.taxPercent) || 0);
+                      const rawTax = Number(toolParams.taxPercent ?? 8.5);
+                      const taxPct = Number.isFinite(rawTax) ? Math.max(0, Math.min(50, rawTax)) : 0;
                       const taxAmt = (sub * taxPct) / 100;
-                      const sym = String(toolParams.currencySymbol || '$');
+                      const sym = formatInvoiceCurrencyPrefix(String(toolParams.currencySymbol || '$'));
                       return (
                         <div className="p-2.5 glass-well rounded-2xl border border-blue-500/20 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
                           <span className="text-slate-500 dark:text-slate-400">
@@ -7604,6 +7682,8 @@ function FileWorksWorkspace() {
                               <PdfjsCanvasViewer
                                 pdfBytes={activePdfBytes}
                                 fileName={activePdfName}
+                                isGuestMode={isGuest}
+                                onRequireLogin={requireAuthForAction}
                                 initialPassword={
                                   unlockedPdfPasswordByFp[computePdfFingerprint(activePdfBytes)]
                                 }
@@ -7719,7 +7799,29 @@ function FileWorksWorkspace() {
                                 copiedText={copiedActionBadge === 'copy-text'}
                               />
                             ) : stagePdfResult?.previewText || toolActiveFile?.text ? (
-                              <div className="flex-1 p-3.5 glass-well rounded-xl font-mono text-xs text-slate-800 dark:text-slate-200 overflow-y-auto max-h-[380px] whitespace-pre-wrap">
+                              <div
+                                onCopy={(e) => {
+                                  if (isGuest) {
+                                    e.preventDefault();
+                                    requireAuthForAction('copy extracted document text');
+                                  }
+                                }}
+                                onCut={(e) => {
+                                  if (isGuest) {
+                                    e.preventDefault();
+                                    requireAuthForAction('copy extracted document text');
+                                  }
+                                }}
+                                onContextMenu={(e) => {
+                                  if (isGuest) {
+                                    e.preventDefault();
+                                    requireAuthForAction('copy extracted document text');
+                                  }
+                                }}
+                                className={`flex-1 p-3.5 glass-well rounded-xl font-mono text-xs text-slate-800 dark:text-slate-200 overflow-y-auto max-h-[380px] whitespace-pre-wrap ${
+                                  isGuest ? 'select-none' : ''
+                                }`}
+                              >
                                 {stagePdfResult?.previewText || toolActiveFile?.text}
                               </div>
                             ) : (
@@ -8645,16 +8747,48 @@ function FileWorksWorkspace() {
                                 onClick={async () => {
                                   if (!requireAuthForAction('copy processed images')) return;
                                   try {
-                                    const blob = new Blob(
-                                      [toolImageResult.outputBytes as unknown as BlobPart],
-                                      { type: 'image/png' }
-                                    );
+                                    const pngBlob = await (async (): Promise<Blob> => {
+                                      if (toolImageResult.mimeType === 'image/png') {
+                                        return new Blob(
+                                          [toolImageResult.outputBytes as unknown as BlobPart],
+                                          { type: 'image/png' }
+                                        );
+                                      }
+                                      const srcBlob = new Blob(
+                                        [toolImageResult.outputBytes as unknown as BlobPart],
+                                        { type: toolImageResult.mimeType }
+                                      );
+                                      const tempUrl = URL.createObjectURL(srcBlob);
+                                      try {
+                                        const loadedImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+                                          const imgEl = new Image();
+                                          imgEl.onload = () => resolve(imgEl);
+                                          imgEl.onerror = () => reject(new Error('Image decode failed'));
+                                          imgEl.src = tempUrl;
+                                        });
+                                        const w = Math.max(1, loadedImg.naturalWidth || loadedImg.width || 512);
+                                        const h = Math.max(1, loadedImg.naturalHeight || loadedImg.height || 512);
+                                        const cvs = document.createElement('canvas');
+                                        cvs.width = w;
+                                        cvs.height = h;
+                                        const c2d = cvs.getContext('2d');
+                                        if (!c2d) throw new Error('Canvas 2D context unavailable');
+                                        c2d.drawImage(loadedImg, 0, 0, w, h);
+                                        const converted = await new Promise<Blob | null>((res) =>
+                                          cvs.toBlob(res, 'image/png')
+                                        );
+                                        if (!converted) throw new Error('PNG conversion failed');
+                                        return converted;
+                                      } finally {
+                                        URL.revokeObjectURL(tempUrl);
+                                      }
+                                    })();
                                     if (
                                       navigator.clipboard &&
                                       typeof ClipboardItem !== 'undefined'
                                     ) {
                                       await navigator.clipboard.write([
-                                        new ClipboardItem({ 'image/png': blob }),
+                                        new ClipboardItem({ 'image/png': pngBlob }),
                                       ]);
                                       setCopiedActionBadge('copy-img');
                                       setTimeout(() => setCopiedActionBadge((cur) => (cur === 'copy-img' ? null : cur)), 1600);
@@ -8797,10 +8931,15 @@ function FileWorksWorkspace() {
                               const lower = entry.name.toLowerCase();
                               const isPdfEntry = lower.endsWith('.pdf');
                               const isImgEntry = /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(lower);
+                              const ext = lower.split('.').pop() || 'png';
                               const entryMime = isPdfEntry
                                 ? 'application/pdf'
                                 : isImgEntry
-                                ? `image/${lower.endsWith('.jpg') ? 'jpeg' : lower.split('.').pop()}`
+                                ? ext === 'jpg' || ext === 'jpeg'
+                                  ? 'image/jpeg'
+                                  : ext === 'svg'
+                                  ? 'image/svg+xml'
+                                  : `image/${ext}`
                                 : 'application/octet-stream';
                               return (
                                 <div
@@ -9286,6 +9425,8 @@ function FileWorksWorkspace() {
                   <PdfjsCanvasViewer
                     pdfBytes={pdfViewerModal.bytes}
                     fileName={pdfViewerModal.fileName}
+                    isGuestMode={isGuest}
+                    onRequireLogin={requireAuthForAction}
                     initialPassword={
                       unlockedPdfPasswordByFp[computePdfFingerprint(pdfViewerModal.bytes)]
                     }
@@ -9401,13 +9542,30 @@ function FileWorksWorkspace() {
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={async () => {
+                      if (!requireAuthForAction('download or export files')) return;
+                      let dlBytes = assetPreviewModal.bytes;
+                      if (dlBytes.byteLength === 0 && assetPreviewModal.imageDataUrl) {
+                        try {
+                          const resp = await fetch(assetPreviewModal.imageDataUrl);
+                          if (resp.ok) dlBytes = new Uint8Array(await resp.arrayBuffer());
+                        } catch {
+                          // fallback below
+                        }
+                      }
+                      if (dlBytes.byteLength === 0 && assetPreviewModal.previewText) {
+                        dlBytes = new TextEncoder().encode(assetPreviewModal.previewText);
+                      }
+                      if (dlBytes.byteLength === 0) {
+                        pushToast('Original file (>2 MB) was evicted after reload to save storage. Please re-upload it directly.', 'warning');
+                        return;
+                      }
                       triggerDownloadBytes(
                         assetPreviewModal.fileName,
                         assetPreviewModal.mimeType,
-                        assetPreviewModal.bytes
-                      )
-                    }
+                        dlBytes
+                      );
+                    }}
                     className="px-3.5 py-1.5 text-xs font-semibold text-white btn-accent-emerald rounded-xl flex items-center gap-1.5 group"
                   >
                     <Download className="w-3.5 h-3.5 icon-spring" />
@@ -9431,10 +9589,31 @@ function FileWorksWorkspace() {
                   <img
                     src={assetPreviewModal.imageDataUrl}
                     alt={assetPreviewModal.fileName}
+                    {...getGuestProtectedImageProps(isGuest, requireAuthForAction, 'save preview images')}
                     className="max-h-[65vh] w-auto object-contain rounded-xl border border-slate-200 dark:border-slate-800 shadow-lg"
                   />
                 ) : assetPreviewModal.previewText ? (
-                  <pre className="w-full p-4 glass-well rounded-xl text-xs font-mono whitespace-pre-wrap break-words text-slate-800 dark:text-slate-200">
+                  <pre
+                    onCopy={(e) => {
+                      if (isGuest) {
+                        e.preventDefault();
+                        requireAuthForAction('copy preview results');
+                      }
+                    }}
+                    onCut={(e) => {
+                      if (isGuest) {
+                        e.preventDefault();
+                        requireAuthForAction('copy preview results');
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      if (isGuest) {
+                        e.preventDefault();
+                        requireAuthForAction('copy preview results');
+                      }
+                    }}
+                    className={`w-full p-4 glass-well rounded-xl text-xs font-mono whitespace-pre-wrap break-words text-slate-800 dark:text-slate-200 ${isGuest ? 'select-none' : ''}`}
+                  >
                     {assetPreviewModal.previewText}
                   </pre>
                 ) : (

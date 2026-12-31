@@ -194,6 +194,7 @@ export async function renderPdfPageBytesWithPdfjs(
     format?: 'png' | 'jpg';
     quality?: number;
     maxDimPx?: number;
+    password?: string;
     postProcessCanvas?: (ctx: CanvasRenderingContext2D, w: number, h: number) => void;
   } = {}
 ): Promise<{ bytes: Uint8Array; width: number; height: number } | null> {
@@ -201,7 +202,7 @@ export async function renderPdfPageBytesWithPdfjs(
 
   let doc: Awaited<ReturnType<typeof loadPdfjsDocument>> | null = null;
   try {
-    doc = await loadPdfjsDocument(bytes);
+    doc = await loadPdfjsDocument(bytes, options.password);
     const safePage = Math.max(1, Math.min(doc.numPages || 1, pageNumber));
     const page = await doc.getPage(safePage);
 

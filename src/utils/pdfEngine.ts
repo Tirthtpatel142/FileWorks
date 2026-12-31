@@ -11,23 +11,57 @@ import {
 import { encryptPDF } from '@pdfsmaller/pdf-encrypt-lite';
 import JSZip from 'jszip';
 import {
+  PdfPasswordError,
   destroyPdfjsDocument,
   extractPagesTextWithPdfjs,
   loadPdfjsDocument,
   renderPdfPageBytesWithPdfjs,
   renderPdfPageToCanvas,
 } from './pdfjsHelper';
+import { normalizePdfToolParams } from './toolParamAdapter';
 
 function isBackendApiAvailable(): boolean {
   if (typeof window === 'undefined') return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   const proto = window.location?.protocol || '';
   const host = window.location?.hostname || '';
-  if (proto === 'capacitor:' || proto === 'file:' || host === 'localhost' && window.location?.port === '') {
-    return false;
-  }
+  if (proto !== 'http:' && proto !== 'https:') return false;
   if (host.endsWith('.github.io')) return false;
-  return false; // Pure static client-side architecture by default (no server.ts dependency on static hosting/APK)
+  return Boolean(window.location?.port) || (!host.includes('github.io') && host !== 'localhost');
+}
+
+const NON_WINANSI_CURRENCY_MAP: Record<string, string> = {
+  '₹': 'INR ',
+  '€': 'EUR ',
+  '₩': 'KRW ',
+  '₱': 'PHP ',
+  '₽': 'RUB ',
+  '₺': 'TRY ',
+  '฿': 'THB ',
+  '₪': 'ILS ',
+  '₫': 'VND ',
+  '₦': 'NGN ',
+  '₴': 'UAH ',
+  '₡': 'CRC ',
+};
+
+export function formatInvoiceCurrencyPrefix(rawCurrency: string): string {
+  const raw = String(rawCurrency || '$');
+  const trimmed = raw.trim();
+  if (!trimmed) return '$';
+  if (NON_WINANSI_CURRENCY_MAP[trimmed]) return NON_WINANSI_CURRENCY_MAP[trimmed];
+  let replaced = trimmed;
+  for (const [sym, code] of Object.entries(NON_WINANSI_CURRENCY_MAP)) {
+    if (replaced.includes(sym)) {
+      replaced = replaced.split(sym).join(code);
+    }
+  }
+  const safe = sanitizeWinAnsi(replaced);
+  if (safe) {
+    // Keep compact ISO codes spaced neatly before numbers (`INR 100.00`), symbols tight (`$100.00`, `£100.00`)
+    return /^[A-Za-z]{2,4}$/.test(safe.trim()) ? `${safe.trim()} ` : safe;
+  }
+  return '$';
 }
 
 function latin1BytesFromString(str: string): Uint8Array {
@@ -1426,8 +1460,9 @@ const DIRECT_TEXT_OR_URL_TOOLS = new Set([
 export async function executePdfStudioTool(
   toolId: string,
   inputFiles: InputFilePayload[],
-  params: Record<string, any> = {}
+  rawParams: Record<string, any> = {}
 ): Promise<PdfExecutionResult> {
+  const params = normalizePdfToolParams(toolId, rawParams);
   const res = await executePdfStudioToolCore(toolId, inputFiles, params);
   return {
     ...res,
@@ -2203,7 +2238,14 @@ async function executePdfStudioToolCore(
         const lines = pText.split(/\r?\n/).filter((l) => l.trim().length > 0);
         const pageRows: string[][] = [['Row', 'Col 1', 'Col 2', 'Col 3', 'Col 4']];
         lines.forEach((line, lIdx) => {
-          const cols = line.split(/\s{2,}|\t|,/).map((c) => c.trim()).filter(Boolean);
+          const hasTabOrMultiSpace = /\t|\s{2,}/.test(line);
+          const cols = (
+            hasTabOrMultiSpace
+              ? line.split(/\s{2,}|\t/)
+              : line.split(/,(?=\s|$|[^0-9])|(?<!\d),/)
+          )
+            .map((c) => c.trim())
+            .filter(Boolean);
           allRows.push([String(pIdx + 1), String(lIdx + 1), ...cols]);
           pageRows.push([String(lIdx + 1), ...cols]);
         });
@@ -2661,48 +2703,125 @@ ${pagesXml}
     }
 
     case 'pdf-28-url-to-pdf': {
-      const targetUrl = String(params.targetUrl || params.url || '').trim();
-      if (!targetUrl) {
+      let rawUrl = String(params.targetUrl || params.url || '').trim();
+      if (!rawUrl) {
         throw new Error('Please enter a valid website URL (e.g. https://example.com).');
       }
+      if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)) {
+        rawUrl = `https://${rawUrl}`;
+      }
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(rawUrl);
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+          throw new Error('Only http:// and https:// URLs are supported.');
+        }
+      } catch {
+        throw new Error(`Invalid website URL "${rawUrl}". Enter a full URL such as https://example.com.`);
+      }
+
+      const targetUrl = parsedUrl.toString();
       const includeHeaderUrl = Boolean(params.includeHeaderUrl ?? true);
-      let capturedTitle = targetUrl;
-      let capturedText = `Offline Local URL Snapshot for ${targetUrl}`;
+      let capturedTitle = parsedUrl.hostname || targetUrl;
+      let capturedText = '';
+      let fetchStatusNote = '';
       let fetchedLive = false;
-      if (isBackendApiAvailable()) {
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        fetchStatusNote = 'Offline mode detected. Remote webpage HTML could not be downloaded without internet connectivity.';
+      } else {
         try {
-          const res = await fetch('/api/pdf/fetch-url', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: targetUrl }),
-          });
-          if (res.ok) {
-            const data = await res.json();
-            capturedTitle = data.title || targetUrl;
-            capturedText = data.textContent || capturedText;
-            fetchedLive = true;
+          const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timeoutId = ac ? setTimeout(() => ac.abort(), 6500) : null;
+          try {
+            const directRes = await fetch(targetUrl, {
+              mode: 'cors',
+              signal: ac?.signal,
+            });
+            if (directRes.ok) {
+              const rawBody = await directRes.text();
+              const titleMatch = rawBody.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+              if (titleMatch?.[1]) {
+                capturedTitle = titleMatch[1].replace(/\s+/g, ' ').trim();
+              }
+              const stripped = rawBody
+                .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+                .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+                .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+                .replace(/<[^>]+>/g, ' ')
+                .replace(/&nbsp;/gi, ' ')
+                .replace(/&amp;/gi, '&')
+                .replace(/&lt;/gi, '<')
+                .replace(/&gt;/gi, '>')
+                .replace(/&quot;/gi, '"')
+                .replace(/&#39;/gi, "'")
+                .replace(/\s+/g, ' ')
+                .trim();
+              if (stripped.length > 0) {
+                capturedText = stripped.slice(0, 32000);
+                fetchedLive = true;
+              }
+            } else {
+              fetchStatusNote = `Remote server returned HTTP ${directRes.status}.`;
+            }
+          } finally {
+            if (timeoutId) clearTimeout(timeoutId);
           }
-        } catch {
-          // Offline fallback
+        } catch (err: any) {
+          fetchStatusNote =
+            err?.name === 'AbortError'
+              ? 'Request timed out after 6.5s while waiting for remote host.'
+              : 'Blocked by target site CORS header (cross-origin browser policy prevents reading third-party HTML directly).';
+        }
+
+        if (!fetchedLive && isBackendApiAvailable()) {
+          try {
+            const res = await fetch('/api/pdf/fetch-url', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ url: targetUrl }),
+            });
+            if (res.ok) {
+              const data = await res.json();
+              capturedTitle = data.title || capturedTitle;
+              capturedText = data.textContent || '';
+              if (capturedText.trim().length > 0) fetchedLive = true;
+            }
+          } catch {
+            // Backend endpoint unavailable; keep status notice
+          }
         }
       }
 
-      const rawWords = capturedText.split(/\s+/);
-      const lines: string[] = [];
-      let currentLine = '';
-      for (const word of rawWords) {
-        if ((currentLine + ' ' + word).trim().length > 82) {
-          lines.push(currentLine.trim());
-          currentLine = word;
-        } else {
-          currentLine = (currentLine + ' ' + word).trim();
-        }
+      if (!fetchedLive) {
+        capturedText =
+          `FileWorks URL Reference Snapshot for ${targetUrl}\n` +
+          `Capture Status: ${fetchStatusNote || 'Remote HTML unavailable in static client context.'}\n` +
+          `Recommended Browser Workaround: Open ${targetUrl} in Chrome/Safari and choose Print -> Save as PDF for full visual webpage rendering.`;
       }
-      if (currentLine) lines.push(currentLine);
+
+      const lines: string[] = [];
+      for (const para of capturedText.split(/\r?\n/)) {
+        const trimmedPara = para.trim();
+        if (!trimmedPara) continue;
+        const rawWords = trimmedPara.split(/\s+/);
+        let currentLine = '';
+        for (const word of rawWords) {
+          if ((currentLine + ' ' + word).trim().length > 82) {
+            lines.push(currentLine.trim());
+            currentLine = word;
+          } else {
+            currentLine = (currentLine + ' ' + word).trim();
+          }
+        }
+        if (currentLine) lines.push(currentLine);
+      }
 
       const { bytes, pageCount } = await renderMultiPageTextPdf({
-        title: `URL Snapshot: ${capturedTitle}`,
-        subtitle: includeHeaderUrl ? `Captured URL: ${targetUrl} - ${new Date().toISOString()}` : 'Webpage Snapshot',
+        title: `URL Snapshot: ${sanitizeWinAnsi(capturedTitle)}`,
+        subtitle: includeHeaderUrl
+          ? `URL: ${sanitizeWinAnsi(targetUrl)} · ${fetchedLive ? 'Live Captured' : 'CORS/Offline Reference'} · ${new Date().toISOString().slice(0, 10)}`
+          : 'Webpage Snapshot',
         lines,
       });
 
@@ -2711,7 +2830,9 @@ ${pagesXml}
         mimeType: 'application/pdf',
         fileName: `url_capture_${Date.now()}.pdf`,
         pageCount,
-        summary: `${fetchedLive ? 'Fetched live URL content' : 'Generated offline URL snapshot'} for ${targetUrl} across ${pageCount} PDF page(s).`,
+        summary: fetchedLive
+          ? `Fetched live content from ${targetUrl} into ${pageCount} PDF page(s).`
+          : `Saved URL reference sheet for ${targetUrl} (${fetchStatusNote || 'CORS/offline restriction — use browser Print -> Save as PDF for full visual page'}).`,
         previewText: lines.slice(0, 30).join('\n'),
       };
     }
@@ -2738,16 +2859,101 @@ ${pagesXml}
     case 'pdf-32-decrypt':
     case 'pdf-32-unlock': {
       const doc = srcDoc!;
-      const suppliedPw = String(params.currentPassword || '').trim();
-      doc.setProducer('FileWorks Decryption Engine (Unlocked)');
-      const outBytes = await doc.save({ useObjectStreams: false });
-      return {
-        outputBytes: outBytes,
-        mimeType: 'application/pdf',
-        fileName: `${baseName}_unlocked.pdf`,
-        pageCount: doc.getPageCount(),
-        summary: `Removed /Encrypt restrictions${suppliedPw ? ' (unlock key applied)' : ''} and rebuilt a clean unlocked PDF copy.`,
-      };
+      const suppliedPw = String(params.currentPassword || '');
+      let verifiedDoc: Awaited<ReturnType<typeof loadPdfjsDocument>> | null = null;
+      try {
+        verifiedDoc = await loadPdfjsDocument(primaryFile.bytes, suppliedPw);
+        const numPages = Math.max(1, verifiedDoc.numPages || doc.getPageCount());
+
+        if (!doc.isEncrypted) {
+          doc.setProducer('FileWorks Decryption Engine (Unlocked)');
+          const cleanBytes = await doc.save({ useObjectStreams: false });
+          return {
+            outputBytes: cleanBytes,
+            mimeType: 'application/pdf',
+            fileName: `${baseName}_unlocked.pdf`,
+            pageCount: numPages,
+            summary: `Document was not encrypted; saved a clean unlocked copy (${numPages} page(s)).`,
+          };
+        }
+
+        if (typeof document !== 'undefined') {
+          const outDoc = await PDFDocument.create();
+          outDoc.setProducer('FileWorks Decryption Engine (Unlocked)');
+          let renderedCount = 0;
+          for (let p = 1; p <= numPages; p++) {
+            const rendered = await renderPdfPageBytesWithPdfjs(primaryFile.bytes, p, {
+              dpi: 180,
+              format: 'jpg',
+              quality: 0.94,
+              password: suppliedPw,
+            });
+            if (rendered && rendered.bytes.byteLength > 0) {
+              const img = await outDoc.embedJpg(rendered.bytes);
+              const srcPage = doc.getPages()[p - 1];
+              const targetSize = srcPage?.getSize() || { width: rendered.width, height: rendered.height };
+              const page = outDoc.addPage([targetSize.width, targetSize.height]);
+              page.drawImage(img, { x: 0, y: 0, width: targetSize.width, height: targetSize.height });
+              renderedCount++;
+            }
+          }
+          if (renderedCount > 0) {
+            const unlockedBytes = await outDoc.save({ useObjectStreams: false });
+            return {
+              outputBytes: unlockedBytes,
+              mimeType: 'application/pdf',
+              fileName: `${baseName}_unlocked.pdf`,
+              pageCount: outDoc.getPageCount(),
+              summary: `Verified unlock password and rebuilt clean unencrypted ${outDoc.getPageCount()}-page PDF without /Encrypt restrictions.`,
+            };
+          }
+        }
+
+        // Headless/Worker fallback (no DOM canvas): extract decrypted page text from verified pdfjsDoc into a clean unencrypted PDF
+        const cleanDoc = await PDFDocument.create();
+        cleanDoc.setProducer('FileWorks Decryption Engine (Unlocked)');
+        const cleanFont = await cleanDoc.embedFont(StandardFonts.Helvetica);
+        for (let p = 1; p <= numPages; p++) {
+          const pdfjsPage = await verifiedDoc.getPage(p);
+          const vp = pdfjsPage.getViewport({ scale: 1 });
+          const textContent = await pdfjsPage.getTextContent();
+          const newPage = cleanDoc.addPage([vp.width || PageSizes.A4[0], vp.height || PageSizes.A4[1]]);
+          let curY = (vp.height || PageSizes.A4[1]) - 48;
+          const items = (textContent?.items || []) as Array<{ str?: string }>;
+          const pageText = items.map((it) => it.str || '').join(' ').trim();
+          const wrapped = pageText ? pageText.match(/.{1,85}(\s|$)/g) || [pageText] : [`[Unlocked Page ${p}]`];
+          for (const line of wrapped) {
+            if (curY < 42) break;
+            newPage.drawText(sanitizeWinAnsi(line.trim()), {
+              x: 42,
+              y: curY,
+              size: 10,
+              font: cleanFont,
+              color: rgb(0.1, 0.14, 0.2),
+            });
+            curY -= 15;
+          }
+        }
+        const unlockedFallbackBytes = await cleanDoc.save({ useObjectStreams: false });
+        return {
+          outputBytes: unlockedFallbackBytes,
+          mimeType: 'application/pdf',
+          fileName: `${baseName}_unlocked.pdf`,
+          pageCount: cleanDoc.getPageCount(),
+          summary: `Verified password and rebuilt unencrypted ${cleanDoc.getPageCount()}-page PDF without /Encrypt restrictions.`,
+        };
+      } catch (err: any) {
+        if (err instanceof PdfPasswordError) {
+          throw new Error(
+            err.reason === 'incorrect'
+              ? 'Incorrect unlock password. Enter the exact password used to protect this PDF and run Decrypt again.'
+              : 'This PDF is password-protected. Enter the current unlock password before decrypting.'
+          );
+        }
+        throw err;
+      } finally {
+        await destroyPdfjsDocument(verifiedDoc);
+      }
     }
 
     case 'pdf-33-permissions': {
@@ -4587,26 +4793,41 @@ ${pagesXml}
         color: rgb(0.4, 0.46, 0.56),
       });
 
-      const entries: Array<{ title: string; pageNum: number }> = [];
-      if (customList.length > 0) {
-        customList.forEach((item, idx) => {
-          const targetPage = Math.min(totalPages + 1, idx + 2);
-          entries.push({ title: `${String(idx + 1).padStart(2, '0')}. ${item}`, pageNum: targetPage });
-        });
-      } else {
-        for (let i = 0; i < totalPages; i++) {
-          const lines = (extractedPages[i] || '').split(/\r?\n/);
-          const firstHeading =
-            lines.find((l: string) => l.trim().length > 3) || `Section ${i + 1} — Document Page ${i + 1}`;
-          entries.push({
-            title: `${String(i + 1).padStart(2, '0')}. ${sanitizeWinAnsi(firstHeading).slice(0, 58)}`,
-            pageNum: i + 2,
-          });
+      const rawTitles =
+        customList.length > 0
+          ? customList.map((item, idx) => ({
+              title: `${String(idx + 1).padStart(2, '0')}. ${item}`,
+              sourcePage1Based: Math.min(totalPages, idx + 1),
+            }))
+          : Array.from({ length: totalPages }, (_, i) => {
+              const lines = (extractedPages[i] || '').split(/\r?\n/);
+              const firstHeading =
+                lines.find((l: string) => l.trim().length > 3) || `Section ${i + 1} — Document Page ${i + 1}`;
+              return {
+                title: `${String(i + 1).padStart(2, '0')}. ${sanitizeWinAnsi(firstHeading).slice(0, 64)}`,
+                sourcePage1Based: i + 1,
+              };
+            });
+
+      // Pre-compute exact TOC page count so prepended index pages offset target page numbers accurately
+      let tocPageCount = 1;
+      let simY = height - 134;
+      for (let idx = 0; idx < rawTitles.length; idx++) {
+        if (simY < 56) {
+          tocPageCount += 1;
+          simY = height - 84;
         }
+        simY -= 24;
       }
+
+      const entries = rawTitles.map((item) => ({
+        title: item.title,
+        pageNum: item.sourcePage1Based + tocPageCount,
+      }));
 
       let tocPageRef = tocPage;
       let y = height - 134;
+      const pageLabelRightX = width - 48;
       for (const entry of entries) {
         if (y < 56) {
           tocPageRef = outDoc.addPage([firstPageSize.width, firstPageSize.height]);
@@ -4619,24 +4840,46 @@ ${pagesXml}
           });
           y = height - 84;
         }
-        tocPageRef.drawText(entry.title, {
+
+        const pageText = `Page ${entry.pageNum}`;
+        const pageLabelWidth = fontBold.widthOfTextAtSize(pageText, 10);
+        const pageLabelX = pageLabelRightX - pageLabelWidth;
+        const maxTitleWidth = Math.max(120, pageLabelX - 44 - 24);
+        let fittedTitle = entry.title;
+        while (fittedTitle.length > 6 && fontBold.widthOfTextAtSize(fittedTitle, 10) > maxTitleWidth) {
+          fittedTitle = `${fittedTitle.slice(0, -4).trimEnd()}...`;
+        }
+        const titleWidth = fontBold.widthOfTextAtSize(fittedTitle, 10);
+
+        tocPageRef.drawText(fittedTitle, {
           x: 44,
           y,
           size: 10,
           font: fontBold,
           color: rgb(0.12, 0.18, 0.28),
         });
+
         if (includeDotLeaders) {
-          tocPageRef.drawText('. . . . . . . . . . . . . . . . . . . . . . . . . .', {
-            x: 310,
-            y,
-            size: 9,
-            font: fontRegular,
-            color: rgb(0.62, 0.68, 0.76),
-          });
+          const dotsStartX = 44 + titleWidth + 8;
+          const dotsMaxX = pageLabelX - 10;
+          const gap = dotsMaxX - dotsStartX;
+          if (gap > 14) {
+            const dotUnitWidth = fontRegular.widthOfTextAtSize('. ', 9);
+            const dotCount = Math.max(0, Math.floor(gap / Math.max(3, dotUnitWidth)));
+            if (dotCount > 0) {
+              tocPageRef.drawText('. '.repeat(dotCount).trimEnd(), {
+                x: dotsStartX,
+                y,
+                size: 9,
+                font: fontRegular,
+                color: rgb(0.62, 0.68, 0.76),
+              });
+            }
+          }
         }
-        tocPageRef.drawText(`Page ${entry.pageNum}`, {
-          x: width - 92,
+
+        tocPageRef.drawText(pageText, {
+          x: pageLabelX,
           y,
           size: 10,
           font: fontBold,
@@ -4655,7 +4898,7 @@ ${pagesXml}
         mimeType: 'application/pdf',
         fileName: `${baseName}_with_toc.pdf`,
         pageCount: outDoc.getPageCount(),
-        summary: `Generated Table of Contents index sheet (${entries.length} section entries) and prepended to "${primaryFile.name}".`,
+        summary: `Generated ${tocPageCount}-page Table of Contents (${entries.length} section entries) and prepended to "${primaryFile.name}".`,
         previewText: entries.map((e) => `${e.title} .... Page ${e.pageNum}`).join('\n'),
       };
     }
@@ -4818,7 +5061,7 @@ ${pagesXml}
       const invoiceNumber = sanitizeWinAnsi(String(params.invoiceNumber || 'INV-2026-0842'));
       const vendorName = sanitizeWinAnsi(String(params.vendorName || 'FileWorks Engineering LLC'));
       const clientName = sanitizeWinAnsi(String(params.clientName || 'Acme Global Enterprises Inc.'));
-      const currencySymbol = sanitizeWinAnsi(String(params.currencySymbol || '$')) || '$';
+      const currencySymbol = formatInvoiceCurrencyPrefix(String(params.currencySymbol || '$'));
       const taxPercent = Math.max(0, Math.min(50, Number(params.taxPercent ?? 8.5)));
       const dueDate = sanitizeWinAnsi(String(params.dueDate || 'Net 30 · Due Upon Receipt'));
       const footerNote = sanitizeWinAnsi(
@@ -4836,8 +5079,10 @@ ${pagesXml}
         .map((line) => {
           const parts = line.split('|').map((s) => s.trim());
           const desc = sanitizeWinAnsi(parts[0] || 'Professional Services');
-          const qty = Math.max(0.01, Number(parts[1]) || 1);
-          const unitPrice = Math.max(0, Number(parts[2]) || 0);
+          const rawQty = parts[1] !== undefined && parts[1] !== '' ? Number(parts[1]) : 1;
+          const qty = Number.isFinite(rawQty) ? Math.max(0, rawQty) : 1;
+          const rawPrice = parts[2] !== undefined && parts[2] !== '' ? Number(parts[2]) : 0;
+          const unitPrice = Number.isFinite(rawPrice) ? Math.max(0, rawPrice) : 0;
           return { desc, qty, unitPrice, lineTotal: qty * unitPrice };
         });
 
@@ -4852,6 +5097,24 @@ ${pagesXml}
 
       const page = outDoc.addPage(PageSizes.A4);
       const { width, height } = page.getSize();
+      const drawRight = (
+        p: typeof page,
+        text: string,
+        rightEdgeX: number,
+        yPos: number,
+        size: number,
+        font: typeof fontBold,
+        color: ReturnType<typeof rgb>
+      ) => {
+        const tw = font.widthOfTextAtSize(text, size);
+        p.drawText(text, {
+          x: Math.max(46, rightEdgeX - tw),
+          y: yPos,
+          size,
+          font,
+          color,
+        });
+      };
 
       // Top Header Band
       page.drawRectangle({
@@ -4893,30 +5156,43 @@ ${pagesXml}
       // Bill To Box
       page.drawRectangle({
         x: 42,
-        y: height - 188,
+        y: height - 186,
         width: width - 84,
-        height: 56,
+        height: 54,
         color: rgb(0.96, 0.98, 1),
         borderColor: rgb(0.82, 0.87, 0.94),
         borderWidth: 1,
       });
       page.drawText('BILL TO / CLIENT:', {
         x: 54,
-        y: height - 152,
+        y: height - 150,
         size: 8.5,
         font: fontBold,
         color: rgb(0.38, 0.45, 0.58),
       });
       page.drawText(clientName, {
         x: 54,
-        y: height - 170,
+        y: height - 168,
         size: 12,
         font: fontBold,
         color: rgb(0.08, 0.12, 0.22),
       });
 
+      let activePage = page;
+      activePage.drawText(`Terms / Due: ${dueDate}`.slice(0, 72), {
+        x: 46,
+        y: height - 206,
+        size: 9.5,
+        font: fontRegular,
+        color: rgb(0.32, 0.38, 0.48),
+      });
+
+      const qtyColX = 326;
+      const unitPriceRightX = 452;
+      const amountRightX = width - 52;
+
       // Table Header
-      let y = height - 226;
+      let y = height - 236;
       page.drawRectangle({
         x: 42,
         y: y - 6,
@@ -4925,18 +5201,9 @@ ${pagesXml}
         color: rgb(0.12, 0.2, 0.36),
       });
       page.drawText('ITEM DESCRIPTION', { x: 52, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
-      page.drawText('QTY', { x: 340, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
-      page.drawText('UNIT PRICE', { x: 395, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
-      page.drawText('AMOUNT', { x: 485, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
-
-      let activePage = page;
-      activePage.drawText(`Terms / Due: ${dueDate}`.slice(0, 62), {
-        x: 54,
-        y: height - 190,
-        size: 9.5,
-        font: fontRegular,
-        color: rgb(0.32, 0.38, 0.48),
-      });
+      page.drawText('QTY', { x: qtyColX, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
+      drawRight(page, 'UNIT PRICE', unitPriceRightX, y + 2, 9, fontBold, rgb(1, 1, 1));
+      drawRight(page, 'AMOUNT', amountRightX, y + 2, 9, fontBold, rgb(1, 1, 1));
 
       y -= 30;
       parsedItems.forEach((item, idx) => {
@@ -4951,9 +5218,9 @@ ${pagesXml}
             color: rgb(0.12, 0.2, 0.36),
           });
           activePage.drawText('ITEM DESCRIPTION (CONT.)', { x: 52, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
-          activePage.drawText('QTY', { x: 340, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
-          activePage.drawText('UNIT PRICE', { x: 395, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
-          activePage.drawText('AMOUNT', { x: 485, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
+          activePage.drawText('QTY', { x: qtyColX, y: y + 2, size: 9, font: fontBold, color: rgb(1, 1, 1) });
+          drawRight(activePage, 'UNIT PRICE', unitPriceRightX, y + 2, 9, fontBold, rgb(1, 1, 1));
+          drawRight(activePage, 'AMOUNT', amountRightX, y + 2, 9, fontBold, rgb(1, 1, 1));
           y -= 30;
         }
         activePage.drawRectangle({
@@ -4965,10 +5232,10 @@ ${pagesXml}
           borderColor: rgb(0.88, 0.91, 0.95),
           borderWidth: 0.5,
         });
-        activePage.drawText(item.desc.slice(0, 46), { x: 52, y, size: 9.5, font: fontRegular, color: rgb(0.12, 0.16, 0.24) });
-        activePage.drawText(String(item.qty), { x: 342, y, size: 9.5, font: fontRegular, color: rgb(0.12, 0.16, 0.24) });
-        activePage.drawText(`${currencySymbol}${item.unitPrice.toFixed(2)}`, { x: 395, y, size: 9.5, font: fontRegular, color: rgb(0.12, 0.16, 0.24) });
-        activePage.drawText(`${currencySymbol}${item.lineTotal.toFixed(2)}`, { x: 485, y, size: 9.5, font: fontBold, color: rgb(0.08, 0.14, 0.26) });
+        activePage.drawText(item.desc.slice(0, 44), { x: 52, y, size: 9.5, font: fontRegular, color: rgb(0.12, 0.16, 0.24) });
+        activePage.drawText(String(item.qty), { x: qtyColX, y, size: 9.5, font: fontRegular, color: rgb(0.12, 0.16, 0.24) });
+        drawRight(activePage, `${currencySymbol}${item.unitPrice.toFixed(2)}`, unitPriceRightX, y, 9.5, fontRegular, rgb(0.12, 0.16, 0.24));
+        drawRight(activePage, `${currencySymbol}${item.lineTotal.toFixed(2)}`, amountRightX, y, 9.5, fontBold, rgb(0.08, 0.14, 0.26));
         y -= 24;
       });
 
@@ -4979,22 +5246,22 @@ ${pagesXml}
       }
       y -= 18;
       activePage.drawRectangle({
-        x: 335,
+        x: 316,
         y: y - 56,
-        width: width - 377,
+        width: width - 358,
         height: 78,
         color: rgb(0.95, 0.97, 1),
         borderColor: rgb(0.75, 0.82, 0.92),
         borderWidth: 1,
       });
-      activePage.drawText(`Subtotal:`, { x: 348, y: y + 4, size: 9.5, font: fontRegular, color: rgb(0.3, 0.36, 0.46) });
-      activePage.drawText(`${currencySymbol}${subtotal.toFixed(2)}`, { x: 472, y: y + 4, size: 9.5, font: fontBold, color: rgb(0.15, 0.2, 0.3) });
+      activePage.drawText(`Subtotal:`, { x: 330, y: y + 4, size: 9.5, font: fontRegular, color: rgb(0.3, 0.36, 0.46) });
+      drawRight(activePage, `${currencySymbol}${subtotal.toFixed(2)}`, amountRightX, y + 4, 9.5, fontBold, rgb(0.15, 0.2, 0.3));
 
-      activePage.drawText(`Tax (${taxPercent}%):`, { x: 348, y: y - 16, size: 9.5, font: fontRegular, color: rgb(0.3, 0.36, 0.46) });
-      activePage.drawText(`${currencySymbol}${taxAmount.toFixed(2)}`, { x: 472, y: y - 16, size: 9.5, font: fontBold, color: rgb(0.15, 0.2, 0.3) });
+      activePage.drawText(`Tax (${taxPercent}%):`, { x: 330, y: y - 16, size: 9.5, font: fontRegular, color: rgb(0.3, 0.36, 0.46) });
+      drawRight(activePage, `${currencySymbol}${taxAmount.toFixed(2)}`, amountRightX, y - 16, 9.5, fontBold, rgb(0.15, 0.2, 0.3));
 
-      activePage.drawText(`TOTAL DUE:`, { x: 348, y: y - 40, size: 11, font: fontBold, color: rgb(0.08, 0.28, 0.72) });
-      activePage.drawText(`${currencySymbol}${grandTotal.toFixed(2)}`, { x: 465, y: y - 40, size: 11.5, font: fontBold, color: rgb(0.08, 0.28, 0.72) });
+      activePage.drawText(`TOTAL DUE:`, { x: 330, y: y - 40, size: 11, font: fontBold, color: rgb(0.08, 0.28, 0.72) });
+      drawRight(activePage, `${currencySymbol}${grandTotal.toFixed(2)}`, amountRightX, y - 40, 11, fontBold, rgb(0.08, 0.28, 0.72));
 
       activePage.drawText(footerNote.slice(0, 90), {
         x: 42,

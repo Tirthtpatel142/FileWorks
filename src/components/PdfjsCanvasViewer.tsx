@@ -25,6 +25,7 @@ import {
   renderCachedPdfPageDataUrl,
   setCachedPageRender,
 } from '../utils/pdfPreviewCache';
+import { getGuestProtectedTextProps } from '../utils/guestGuard';
 
 export const PdfPageCardThumbnail: React.FC<{
   pdfBytes: Uint8Array;
@@ -452,6 +453,8 @@ interface PdfjsCanvasViewerProps {
   initialPassword?: string;
   onPasswordUnlocked?: (password: string) => void;
   onNumPagesLoaded?: (numPages: number) => void;
+  isGuestMode?: boolean;
+  onRequireLogin?: (actionLabel: string) => boolean;
 }
 
 export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
@@ -484,7 +487,14 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
     initialPassword,
     onPasswordUnlocked,
     onNumPagesLoaded,
+    isGuestMode = false,
+    onRequireLogin,
   }) => {
+    const guestTextProps = getGuestProtectedTextProps(
+      isGuestMode,
+      onRequireLogin,
+      'copy extracted document text'
+    );
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const overlaySvgRef = useRef<SVGSVGElement>(null);
@@ -948,7 +958,14 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
                 </button>
               )}
             </div>
-            <div>{extractedText}</div>
+            <div
+              onCopy={guestTextProps.onCopy}
+              onCut={guestTextProps.onCut}
+              onContextMenu={guestTextProps.onContextMenu}
+              className={guestTextProps.guestSelectClassName}
+            >
+              {extractedText}
+            </div>
           </div>
         ) : (
           <div
@@ -976,6 +993,12 @@ export const PdfjsCanvasViewer: React.FC<PdfjsCanvasViewerProps> = React.memo(
               >
                 <canvas
                   ref={canvasRef}
+                  onContextMenu={(e) => {
+                    if (isGuestMode) {
+                      e.preventDefault();
+                      onRequireLogin?.('save or export rendered PDF pages');
+                    }
+                  }}
                   className={`block h-auto ${zoomMode === 'fit' ? 'max-w-full' : ''}`}
                 />
 

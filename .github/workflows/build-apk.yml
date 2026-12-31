@@ -12,6 +12,8 @@ on:
       - "capacitor.config.json"
       - "package.json"
       - "bun.lock"
+      - "vite.config.ts"
+      - "scripts/cssWebviewCompatPlugin.ts"
       - "scripts/configure-capacitor-android.py"
       - ".github/workflows/build-apk.yml"
   workflow_dispatch:

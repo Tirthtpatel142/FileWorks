@@ -33,6 +33,10 @@ import {
 } from '../utils/platformRuntime';
 import { saveBytesNativelyOrDownload } from '../utils/nativeAndroidBridge';
 import {
+  getGuestProtectedImageProps,
+  getGuestProtectedTextProps,
+} from '../utils/guestGuard';
+import {
   BinaryHexFormat,
   BinaryHexDelimiter,
   bytesToBinaryHexString,
@@ -123,26 +127,35 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
   isGuestMode = false,
   onRequireLogin,
 }) => {
-  const downloadBlobBytes = (fileName: string, mimeType: string, bytes: Uint8Array) => {
-    if (isGuestMode && onRequireLogin && !onRequireLogin('download files')) return;
+  const guestTextProps = getGuestProtectedTextProps(isGuestMode, onRequireLogin, 'copy decoded results');
+  const guestImgProps = getGuestProtectedImageProps(isGuestMode, onRequireLogin, 'save preview images');
+
+  const downloadBlobBytes = (fileName: string, mimeType: string, bytes: Uint8Array): boolean => {
+    if (isGuestMode && onRequireLogin && !onRequireLogin('download files')) return false;
     void rawDownloadBlobBytes(fileName, mimeType, bytes).then((res) => {
       if (res.mode === 'android-downloads' && res.savedLocation) {
         onNotify(`Saved ${fileName} to ${res.savedLocation}`, 'success');
+      } else {
+        onNotify(`Downloaded ${fileName}`, 'success');
       }
     });
+    return true;
   };
 
   const downloadTextFile = (
     fileName: string,
     content: string,
     mimeType = 'text/plain;charset=utf-8'
-  ) => {
-    if (isGuestMode && onRequireLogin && !onRequireLogin('download files')) return;
+  ): boolean => {
+    if (isGuestMode && onRequireLogin && !onRequireLogin('download files')) return false;
     void rawDownloadTextFile(fileName, content, mimeType).then((res) => {
       if (res.mode === 'android-downloads' && res.savedLocation) {
         onNotify(`Saved ${fileName} to ${res.savedLocation}`, 'success');
+      } else {
+        onNotify(`Downloaded ${fileName}`, 'success');
       }
     });
+    return true;
   };
   const fileInputRef = useRef<HTMLInputElement>(null);
   const txtInputRef = useRef<HTMLInputElement>(null);
@@ -946,7 +959,6 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                               `${base}_${t56Format}.txt`,
                               t56ImageToCodeOutput.codeText
                             );
-                            onNotify(`Downloaded ${base}_${t56Format}.txt`, 'success');
                           }}
                           className="px-2.5 py-1 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg flex items-center gap-1"
                         >
@@ -963,7 +975,10 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                         readOnly
                         value={t56ImageToCodeOutput.previewText}
                         rows={11}
-                        className="w-full font-mono text-xs bg-slate-950 text-emerald-400 border border-slate-800 rounded-xl p-3 focus:outline-none"
+                        onCopy={guestTextProps.onCopy}
+                        onCut={guestTextProps.onCut}
+                        onContextMenu={guestTextProps.onContextMenu}
+                        className={`w-full font-mono text-xs bg-slate-950 text-emerald-400 border border-slate-800 rounded-xl p-3 focus:outline-none ${guestTextProps.guestSelectClassName}`}
                       />
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
                         <span>
@@ -1076,15 +1091,15 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                         onClick={() => {
                           const ext = t56CodeToImageResult.mimeType.split('/')[1]?.replace('+xml', '') || 'png';
                           const fileName = `reconstructed_from_${t56CodeToImageResult.detectedFormat}.${ext}`;
-                          downloadBlobBytes(fileName, t56CodeToImageResult.mimeType, t56CodeToImageResult.bytes);
-                          onRecordCompletedOutput({
-                            fileName,
-                            mimeType: t56CodeToImageResult.mimeType,
-                            outputBytes: t56CodeToImageResult.bytes,
-                            imageDataUrl: t56CodeToImageResult.dataUrl,
-                            summary: `Reconstructed ${t56CodeToImageResult.bytes.length} bytes from ${t56CodeToImageResult.detectedFormat.toUpperCase()}`,
-                          });
-                          onNotify(`Downloaded ${fileName}`, 'success');
+                          if (downloadBlobBytes(fileName, t56CodeToImageResult.mimeType, t56CodeToImageResult.bytes)) {
+                            onRecordCompletedOutput({
+                              fileName,
+                              mimeType: t56CodeToImageResult.mimeType,
+                              outputBytes: t56CodeToImageResult.bytes,
+                              imageDataUrl: t56CodeToImageResult.dataUrl,
+                              summary: `Reconstructed ${t56CodeToImageResult.bytes.length} bytes from ${t56CodeToImageResult.detectedFormat.toUpperCase()}`,
+                            });
+                          }
                         }}
                         className="px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg flex items-center gap-1.5"
                       >
@@ -1100,6 +1115,7 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                         <img
                           src={t56CodeToImageResult.dataUrl}
                           alt="Reconstructed from binary/hex"
+                          {...guestImgProps}
                           className="max-h-60 object-contain rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-2"
                         />
                         <div className="text-xs font-mono text-slate-600 dark:text-slate-400 text-center">
@@ -1231,7 +1247,6 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                           onClick={() => {
                             const base = activeFile?.name.replace(/\.[^.]+$/, '') || 'image';
                             downloadTextFile(`${base}_${t57Wrapper}.txt`, t57ImageToBase64Output.formatted);
-                            onNotify(`Downloaded ${base}_${t57Wrapper}.txt`, 'success');
                           }}
                           className="px-2.5 py-1 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg flex items-center gap-1"
                         >
@@ -1248,7 +1263,10 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                         readOnly
                         value={t57ImageToBase64Output.formatted.slice(0, 15000)}
                         rows={11}
-                        className="w-full font-mono text-xs bg-slate-950 text-indigo-300 border border-slate-800 rounded-xl p-3 focus:outline-none"
+                        onCopy={guestTextProps.onCopy}
+                        onCut={guestTextProps.onCut}
+                        onContextMenu={guestTextProps.onContextMenu}
+                        className={`w-full font-mono text-xs bg-slate-950 text-indigo-300 border border-slate-800 rounded-xl p-3 focus:outline-none ${guestTextProps.guestSelectClassName}`}
                       />
                       <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex items-center justify-between">
                         <span>MIME: {t57ImageToBase64Output.mimeType}</span>
@@ -1358,15 +1376,15 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                               : 'png';
                           const fileName = `decoded_base64_image.${ext}`;
                           const bytes = dataUrlToUint8Array(t57ConvertedDataUrl);
-                          downloadBlobBytes(fileName, t57OutputFormat, bytes);
-                          onRecordCompletedOutput({
-                            fileName,
-                            mimeType: t57OutputFormat,
-                            outputBytes: bytes,
-                            imageDataUrl: t57ConvertedDataUrl,
-                            summary: `Decoded Base64 to ${ext.toUpperCase()} (${bytes.length} bytes)`,
-                          });
-                          onNotify(`Downloaded ${fileName}`, 'success');
+                          if (downloadBlobBytes(fileName, t57OutputFormat, bytes)) {
+                            onRecordCompletedOutput({
+                              fileName,
+                              mimeType: t57OutputFormat,
+                              outputBytes: bytes,
+                              imageDataUrl: t57ConvertedDataUrl,
+                              summary: `Decoded Base64 to ${ext.toUpperCase()} (${bytes.length} bytes)`,
+                            });
+                          }
                         }}
                         className="px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg flex items-center gap-1.5"
                       >
@@ -1386,6 +1404,7 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                       <img
                         src={t57ConvertedDataUrl}
                         alt="Decoded Base64 preview"
+                        {...guestImgProps}
                         className="max-h-60 object-contain rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-2"
                       />
                       {t57ConvertedDims && (
@@ -1514,7 +1533,6 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                       onClick={() => {
                         const base = activeFile?.name.replace(/\.[^.]+$/, '') || 'ascii_art';
                         downloadTextFile(`${base}_${t58Style}.txt`, t58AsciiResult.text);
-                        onNotify(`Downloaded ${base}_${t58Style}.txt`, 'success');
                       }}
                       className="px-2.5 py-1 text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-indigo-600 hover:text-white rounded-lg flex items-center gap-1"
                     >
@@ -1527,15 +1545,15 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                         const base = activeFile?.name.replace(/\.[^.]+$/, '') || 'ascii_art';
                         const fileName = `${base}_${t58Style}.png`;
                         const bytes = dataUrlToUint8Array(t58AsciiResult.styledPngUrl);
-                        downloadBlobBytes(fileName, 'image/png', bytes);
-                        onRecordCompletedOutput({
-                          fileName,
-                          mimeType: 'image/png',
-                          outputBytes: bytes,
-                          imageDataUrl: t58AsciiResult.styledPngUrl,
-                          summary: `Generated ${t58AsciiResult.colsCount}×${t58AsciiResult.rowsCount} ${t58Style} PNG`,
-                        });
-                        onNotify(`Downloaded ${fileName}`, 'success');
+                        if (downloadBlobBytes(fileName, 'image/png', bytes)) {
+                          onRecordCompletedOutput({
+                            fileName,
+                            mimeType: 'image/png',
+                            outputBytes: bytes,
+                            imageDataUrl: t58AsciiResult.styledPngUrl,
+                            summary: `Generated ${t58AsciiResult.colsCount}×${t58AsciiResult.rowsCount} ${t58Style} PNG`,
+                          });
+                        }
                       }}
                       className="px-2.5 py-1 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg flex items-center gap-1"
                     >
@@ -1551,14 +1569,26 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                   <div className="rounded-xl bg-slate-950 border border-slate-800 p-3 overflow-auto max-h-[380px]">
                     {t58ColorMode === 'monochrome' ? (
                       <pre
-                        className={`font-mono text-[8px] leading-[9px] select-all ${
+                        onCopy={guestTextProps.onCopy}
+                        onCut={guestTextProps.onCut}
+                        onContextMenu={guestTextProps.onContextMenu}
+                        className={`font-mono text-[8px] leading-[9px] ${
+                          isGuestMode ? 'select-none' : 'select-all'
+                        } ${
                           t58Style === 'matrix-binary' ? 'text-emerald-400' : 'text-slate-100'
                         }`}
                       >
                         {t58AsciiResult.text}
                       </pre>
                     ) : (
-                      <pre className="font-mono text-[8px] leading-[9px] select-all">
+                      <pre
+                        onCopy={guestTextProps.onCopy}
+                        onCut={guestTextProps.onCut}
+                        onContextMenu={guestTextProps.onContextMenu}
+                        className={`font-mono text-[8px] leading-[9px] ${
+                          isGuestMode ? 'select-none' : 'select-all'
+                        }`}
+                      >
                         {t58AsciiResult.rows.map((row, rIdx) => (
                           <div key={rIdx}>
                             {row.map((cell, cIdx) => (
@@ -1751,15 +1781,15 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                           onClick={() => {
                             const base = activeFile?.name.replace(/\.[^.]+$/, '') || 'image';
                             const fileName = `${base}_stego_lsb.png`;
-                            downloadBlobBytes(fileName, 'image/png', t59EncodedBytes);
-                            onRecordCompletedOutput({
-                              fileName,
-                              mimeType: 'image/png',
-                              outputBytes: t59EncodedBytes,
-                              imageDataUrl: t59EncodedStegoUrl,
-                              summary: `LSB Steganography PNG (${t59EncodedBytes.length} bytes)`,
-                            });
-                            onNotify(`Downloaded ${fileName}`, 'success');
+                            if (downloadBlobBytes(fileName, 'image/png', t59EncodedBytes)) {
+                              onRecordCompletedOutput({
+                                fileName,
+                                mimeType: 'image/png',
+                                outputBytes: t59EncodedBytes,
+                                imageDataUrl: t59EncodedStegoUrl,
+                                summary: `LSB Steganography PNG (${t59EncodedBytes.length} bytes)`,
+                              });
+                            }
                           }}
                           className="px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg flex items-center gap-1.5"
                         >
@@ -1782,6 +1812,7 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                       <img
                         src={t59EncodedStegoUrl}
                         alt="Stego PNG Preview"
+                        {...guestImgProps}
                         className="max-h-60 object-contain rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-2"
                       />
                       <div className="text-xs font-mono text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
@@ -1886,7 +1917,10 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                       readOnly
                       value={t59RevealedMessage}
                       rows={10}
-                      className="w-full font-mono text-xs bg-slate-950 text-emerald-400 border border-slate-800 rounded-xl p-3 focus:outline-none"
+                      onCopy={guestTextProps.onCopy}
+                      onCut={guestTextProps.onCut}
+                      onContextMenu={guestTextProps.onContextMenu}
+                      className={`w-full font-mono text-xs bg-slate-950 text-emerald-400 border border-slate-800 rounded-xl p-3 focus:outline-none ${guestTextProps.guestSelectClassName}`}
                     />
                   ) : (
                     <div className="h-64 rounded-xl border border-dashed border-slate-300 dark:border-slate-800 flex flex-col items-center justify-center p-6 text-center text-xs text-slate-500 dark:text-slate-400">
@@ -2114,15 +2148,15 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                           onClick={() => {
                             const fileName = `fileworks_${t60CodeType}_${t60Size}px.png`;
                             const bytes = dataUrlToUint8Array(t60GeneratedPngUrl);
-                            downloadBlobBytes(fileName, 'image/png', bytes);
-                            onRecordCompletedOutput({
-                              fileName,
-                              mimeType: 'image/png',
-                              outputBytes: bytes,
-                              imageDataUrl: t60GeneratedPngUrl,
-                              summary: `Generated ${t60CodeType.toUpperCase()} PNG (${t60Size}px)`,
-                            });
-                            onNotify(`Downloaded ${fileName}`, 'success');
+                            if (downloadBlobBytes(fileName, 'image/png', bytes)) {
+                              onRecordCompletedOutput({
+                                fileName,
+                                mimeType: 'image/png',
+                                outputBytes: bytes,
+                                imageDataUrl: t60GeneratedPngUrl,
+                                summary: `Generated ${t60CodeType.toUpperCase()} PNG (${t60Size}px)`,
+                              });
+                            }
                           }}
                           className="px-2.5 py-1 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg flex items-center gap-1"
                         >
@@ -2134,7 +2168,6 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                           onClick={() => {
                             const fileName = `fileworks_${t60CodeType}_${t60Size}px.svg`;
                             downloadTextFile(fileName, t60GeneratedSvgText, 'image/svg+xml;charset=utf-8');
-                            onNotify(`Downloaded ${fileName}`, 'success');
                           }}
                           className="px-2.5 py-1 text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-indigo-600 hover:text-white rounded-lg flex items-center gap-1"
                         >
@@ -2155,6 +2188,7 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                       <img
                         src={t60GeneratedPngUrl}
                         alt="Generated QR or Barcode"
+                        {...guestImgProps}
                         className="max-h-64 object-contain rounded-lg border border-slate-200 dark:border-slate-800 shadow-sm bg-white p-2"
                       />
                       <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
@@ -2236,7 +2270,10 @@ export const ImageDataArtCodesWorkbench: React.FC<ImageDataArtCodesWorkbenchProp
                           readOnly
                           value={t60ScannedResult.text}
                           rows={8}
-                          className="w-full font-mono text-xs bg-slate-950 text-emerald-400 border border-slate-800 rounded-xl p-3 focus:outline-none"
+                          onCopy={guestTextProps.onCopy}
+                          onCut={guestTextProps.onCut}
+                          onContextMenu={guestTextProps.onContextMenu}
+                          className={`w-full font-mono text-xs bg-slate-950 text-emerald-400 border border-slate-800 rounded-xl p-3 focus:outline-none ${guestTextProps.guestSelectClassName}`}
                         />
                       </div>
                     ) : (

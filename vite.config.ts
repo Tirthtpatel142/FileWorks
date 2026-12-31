@@ -2,10 +2,11 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
+import {androidWebviewCssCompatPlugin} from './scripts/cssWebviewCompatPlugin';
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), androidWebviewCssCompatPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
@@ -13,6 +14,7 @@ export default defineConfig(() => {
     },
     build: {
       target: ['es2020', 'chrome80', 'safari14'],
+      cssTarget: ['chrome80', 'safari14'],
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

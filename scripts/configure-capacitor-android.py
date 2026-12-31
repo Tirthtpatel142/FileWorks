@@ -360,40 +360,69 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
+        private String shareBytesViaFileProvider(byte[] bytes, String fileName, String mimeType) throws Exception {
+            String safeName = sanitizeFileName(fileName);
+            String resolvedMime = (mimeType != null && !mimeType.isEmpty())
+                ? mimeType
+                : "*/*";
+
+            File sharedDir = new File(getCacheDir(), "shared");
+            if (!sharedDir.exists()) sharedDir.mkdirs();
+            File outFile = new File(sharedDir, safeName);
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+
+            Uri contentUri = FileProvider.getUriForFile(
+                MainActivity.this,
+                getPackageName() + ".fileprovider",
+                outFile
+            );
+
+            Intent shareIntent = new Intent(Intent.ACTION_SEND);
+            shareIntent.setType(resolvedMime);
+            shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+            shareIntent.putExtra(Intent.EXTRA_SUBJECT, "FileWorks — " + safeName);
+            shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+            Intent chooser = Intent.createChooser(shareIntent, "Share via FileWorks");
+            runOnUiThread(() -> startActivity(chooser));
+            JSONObject ok = new JSONObject();
+            ok.put("ok", true);
+            return ok.toString();
+        }
+
+        @JavascriptInterface
+        public String finishShareFile(String transferId, String fileName, String mimeType) {
+            JSONObject out = new JSONObject();
+            java.io.ByteArrayOutputStream stream = pendingSaveChunks.remove(transferId);
+            if (stream == null) {
+                try {
+                    out.put("ok", false);
+                    out.put("error", "Missing chunked share buffer");
+                } catch (Exception ignored) {}
+                return out.toString();
+            }
+            try {
+                byte[] bytes = stream.toByteArray();
+                stream.close();
+                return shareBytesViaFileProvider(bytes, fileName, mimeType);
+            } catch (Exception e) {
+                try {
+                    out.put("ok", false);
+                    out.put("error", String.valueOf(e.getMessage()));
+                } catch (Exception ignored) {}
+                return out.toString();
+            }
+        }
+
         @JavascriptInterface
         public String shareFile(String base64Data, String fileName, String mimeType) {
             JSONObject out = new JSONObject();
             try {
                 byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
-                String safeName = sanitizeFileName(fileName);
-                String resolvedMime = (mimeType != null && !mimeType.isEmpty())
-                    ? mimeType
-                    : "*/*";
-
-                File sharedDir = new File(getCacheDir(), "shared");
-                if (!sharedDir.exists()) sharedDir.mkdirs();
-                File outFile = new File(sharedDir, safeName);
-                try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                    fos.write(bytes);
-                    fos.flush();
-                }
-
-                Uri contentUri = FileProvider.getUriForFile(
-                    MainActivity.this,
-                    getPackageName() + ".fileprovider",
-                    outFile
-                );
-
-                Intent shareIntent = new Intent(Intent.ACTION_SEND);
-                shareIntent.setType(resolvedMime);
-                shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
-                shareIntent.putExtra(Intent.EXTRA_SUBJECT, "FileWorks — " + safeName);
-                shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-
-                Intent chooser = Intent.createChooser(shareIntent, "Share via FileWorks");
-                runOnUiThread(() -> startActivity(chooser));
-                out.put("ok", true);
-                return out.toString();
+                return shareBytesViaFileProvider(bytes, fileName, mimeType);
             } catch (Exception e) {
                 try {
                     out.put("ok", false);

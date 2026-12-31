@@ -11,8 +11,45 @@ import {
   decodeLsbStegoRgba,
   buildCode128SvgString,
 } from './imageDataArtCodesEngine';
+import { normalizeImageToolParams } from './toolParamAdapter';
 
 export { processRgbaBuffer };
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radii: number | [number, number, number, number]
+): void {
+  if (typeof (ctx as any).roundRect === 'function') {
+    (ctx as any).roundRect(x, y, w, h, radii);
+    return;
+  }
+  const [rTL, rTR, rBR, rBL] = Array.isArray(radii)
+    ? radii
+    : [radii, radii, radii, radii];
+  const maxR = Math.max(0, Math.min(w, h) / 2);
+  const tl = Math.max(0, Math.min(maxR, rTL || 0));
+  const tr = Math.max(0, Math.min(maxR, rTR || 0));
+  const br = Math.max(0, Math.min(maxR, rBR || 0));
+  const bl = Math.max(0, Math.min(maxR, rBL || 0));
+  ctx.moveTo(x + tl, y);
+  ctx.lineTo(x + w - tr, y);
+  if (tr > 0) ctx.quadraticCurveTo(x + w, y, x + w, y + tr);
+  else ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h - br);
+  if (br > 0) ctx.quadraticCurveTo(x + w, y + h, x + w - br, y + h);
+  else ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x + bl, y + h);
+  if (bl > 0) ctx.quadraticCurveTo(x, y + h, x, y + h - bl);
+  else ctx.lineTo(x, y + h);
+  ctx.lineTo(x, y + tl);
+  if (tl > 0) ctx.quadraticCurveTo(x, y, x + tl, y);
+  else ctx.lineTo(x, y);
+  ctx.closePath();
+}
 
 export interface IndividualOutputFile {
   fileName: string;
@@ -894,10 +931,11 @@ export async function executeImageStudioTool(
   toolId: string,
   sourceDataUrl: string,
   sourceName: string,
-  params: Record<string, any> = {},
+  rawParams: Record<string, any> = {},
   onProgress?: (pct: number) => void,
   additionalImages: AdditionalImageInput[] = []
 ): Promise<ImageExecutionResult> {
+  const params = normalizeImageToolParams(toolId, rawParams);
   const baseName = sourceName.replace(/\.[^.]+$/, '') || 'image';
 
   // #37 QR Code Generator (Standalone generator)
@@ -1167,6 +1205,10 @@ export async function executeImageStudioTool(
       outCanvas,
       resolveOutputEncoding(sourceName, sourceDataUrl, params, requiresAlpha)
     );
+    const targetHint =
+      toolId === 'img-22-spot-heal' && typeof params.targetDescription === 'string' && params.targetDescription
+        ? ` (${params.targetDescription.slice(0, 60)})`
+        : '';
     return {
       outputDataUrl: enc.dataUrl,
       outputBytes: enc.bytes,
@@ -1174,7 +1216,7 @@ export async function executeImageStudioTool(
       fileName: `${baseName}_${toolId.replace('img-', '')}.${enc.ext}`,
       width: workW,
       height: workH,
-      summary: `Processed ${workW}×${workH} buffer via ${toolId}.`,
+      summary: `Processed ${workW}×${workH} buffer via ${toolId}${targetHint}.`,
     };
   }
 
@@ -1544,13 +1586,13 @@ export async function executeImageStudioTool(
     const ctx = c.getContext('2d')!;
     ctx.save();
     ctx.beginPath();
-    ctx.roundRect(borderW / 2, borderW / 2, srcW - borderW, srcH - borderW, r);
+    drawRoundedRectPath(ctx, borderW / 2, borderW / 2, srcW - borderW, srcH - borderW, r);
     ctx.clip();
     ctx.drawImage(img, 0, 0);
     ctx.restore();
     if (borderW > 0) {
       ctx.beginPath();
-      ctx.roundRect(borderW / 2, borderW / 2, srcW - borderW, srcH - borderW, r);
+      drawRoundedRectPath(ctx, borderW / 2, borderW / 2, srcW - borderW, srcH - borderW, r);
       ctx.strokeStyle = String(params.borderColor || '#3B82F6');
       ctx.lineWidth = borderW;
       ctx.stroke();
@@ -1791,6 +1833,7 @@ export async function executeImageStudioTool(
   // #28 EXIF Viewer (Parses real raw bytes magic headers, EXIF APP1 marker, hex preview + dominant swatches)
   if (toolId === 'img-28-exif-viewer') {
     const colors = extractDominantColors(srcImageData.data, 5);
+    const includeHexDump = Boolean(params.includeHexDump ?? true);
     const rawBytes = await resolveInputRawBytes(sourceDataUrl, params.rawBytes, () =>
       canvasToPngBytesAsync(srcCanvas)
     );
@@ -1803,7 +1846,7 @@ export async function executeImageStudioTool(
       dimensions: `${srcW} × ${srcH} px`,
       megapixels: `${((srcW * srcH) / 1_000_000).toFixed(2)} MP`,
       colorSpace: 'sRGB IEC61966-2.1 (8-bit RGBA)',
-      headerHexPreview: parsedSignature.headerHex,
+      ...(includeHexDump ? { headerHexPreview: parsedSignature.headerHex } : {}),
       dominantSwatches: colors,
       inspectedAt: new Date().toISOString(),
     };
@@ -1816,7 +1859,7 @@ export async function executeImageStudioTool(
       fileName: `${baseName}_exif_report.json`,
       width: srcW,
       height: srcH,
-      summary: `Inspected ${parsedSignature.container} headers (${srcW}×${srcH} px, ${(rawBytes.byteLength / 1024).toFixed(1)} KB${parsedSignature.hasExifApp1 ? ', EXIF APP1 found' : ''}).`,
+      summary: `Inspected ${parsedSignature.container} headers (${srcW}×${srcH} px, ${(rawBytes.byteLength / 1024).toFixed(1)} KB${parsedSignature.hasExifApp1 ? ', EXIF APP1 found' : ''}${includeHexDump ? ', hex dump included' : ''}).`,
       extraMeta: exifData,
     };
   }
@@ -2480,26 +2523,26 @@ export async function executeImageStudioTool(
       ctx.shadowOffsetY = Math.round(pad * 0.25);
       ctx.fillStyle = '#090D16';
       ctx.beginPath();
-      ctx.roundRect(pad, pad, frameW, frameH, Math.max(24, bezel * 2));
+      drawRoundedRectPath(ctx, pad, pad, frameW, frameH, Math.max(24, bezel * 2));
       ctx.fill();
       ctx.restore();
 
       ctx.strokeStyle = '#334155';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.roundRect(pad, pad, frameW, frameH, Math.max(24, bezel * 2));
+      drawRoundedRectPath(ctx, pad, pad, frameW, frameH, Math.max(24, bezel * 2));
       ctx.stroke();
 
       // Dynamic pill notch & home indicator
       ctx.fillStyle = '#1E293B';
       const notchW = Math.min(120, Math.round(frameW * 0.24));
       ctx.beginPath();
-      ctx.roundRect(pad + (frameW - notchW) / 2, pad + bezel * 0.55, notchW, 12, 6);
+      drawRoundedRectPath(ctx, pad + (frameW - notchW) / 2, pad + bezel * 0.55, notchW, 12, 6);
       ctx.fill();
 
       ctx.save();
       ctx.beginPath();
-      ctx.roundRect(pad + bezel, pad + bezel + 14, srcW, srcH, Math.max(12, bezel));
+      drawRoundedRectPath(ctx, pad + bezel, pad + bezel + 14, srcW, srcH, Math.max(12, bezel));
       ctx.clip();
       ctx.drawImage(img, pad + bezel, pad + bezel + 14);
       ctx.restore();
@@ -2507,7 +2550,7 @@ export async function executeImageStudioTool(
       ctx.fillStyle = 'rgba(248, 250, 252, 0.35)';
       const barW = Math.min(140, Math.round(frameW * 0.32));
       ctx.beginPath();
-      ctx.roundRect(pad + (frameW - barW) / 2, pad + frameH - Math.max(10, bezel * 0.6), barW, 4, 2);
+      drawRoundedRectPath(ctx, pad + (frameW - barW) / 2, pad + frameH - Math.max(10, bezel * 0.6), barW, 4, 2);
       ctx.fill();
 
       const enc = await encodeCanvasWithFormatAsync(c, resolveOutputEncoding(sourceName, sourceDataUrl, params, false));
@@ -2540,13 +2583,13 @@ export async function executeImageStudioTool(
       ctx.shadowOffsetY = Math.round(pad * 0.3);
       ctx.fillStyle = '#FFFFFF';
       ctx.beginPath();
-      ctx.roundRect(pad, pad, srcW, srcH, 20);
+      drawRoundedRectPath(ctx, pad, pad, srcW, srcH, 20);
       ctx.fill();
       ctx.restore();
 
       ctx.save();
       ctx.beginPath();
-      ctx.roundRect(pad, pad, srcW, srcH, 20);
+      drawRoundedRectPath(ctx, pad, pad, srcW, srcH, 20);
       ctx.clip();
       ctx.drawImage(img, pad, pad);
       ctx.restore();
@@ -2581,7 +2624,7 @@ export async function executeImageStudioTool(
     ctx.shadowOffsetY = Math.round(pad * 0.2);
     ctx.fillStyle = '#0B0F19';
     ctx.beginPath();
-    ctx.roundRect(pad, pad, srcW, srcH + 36, 14);
+    drawRoundedRectPath(ctx, pad, pad, srcW, srcH + 36, 14);
     ctx.fill();
     ctx.restore();
 
@@ -2600,7 +2643,7 @@ export async function executeImageStudioTool(
 
     ctx.save();
     ctx.beginPath();
-    ctx.roundRect(pad, pad + 36, srcW, srcH, [0, 0, 14, 14]);
+    drawRoundedRectPath(ctx, pad, pad + 36, srcW, srcH, [0, 0, 14, 14]);
     ctx.clip();
     ctx.drawImage(img, pad, pad + 36);
     ctx.restore();
@@ -3171,6 +3214,7 @@ export async function executeImageStudioTool(
     const style = (String(params.style || 'classic') as any) || 'classic';
     const cols = Math.max(40, Math.min(200, Number(params.cols) || 90));
     const invert = Boolean(params.invert ?? false);
+    const useRgbColor = String(params.colorMode || 'monochrome') === 'rgb';
     const ascii = generateAsciiArtFromRgba(srcCtx.getImageData(0, 0, srcW, srcH).data, srcW, srcH, cols, style, invert);
     const fontW = 8;
     const fontH = 15;
@@ -3183,10 +3227,21 @@ export async function executeImageStudioTool(
     ctx.fillRect(0, 0, c.width, c.height);
     ctx.font = 'bold 13px monospace';
     ctx.textBaseline = 'top';
-    ctx.fillStyle = style === 'matrix-binary' ? '#10B981' : '#F8FAFC';
-    ascii.rows.forEach((row, rIdx) => {
-      ctx.fillText(row.map((cell) => cell.char).join(''), pad, pad + rIdx * fontH);
-    });
+    if (useRgbColor) {
+      ascii.rows.forEach((row, rIdx) => {
+        const yPos = pad + rIdx * fontH;
+        row.forEach((cell, cIdx) => {
+          if (cell.char === ' ') return;
+          ctx.fillStyle = `rgb(${cell.r},${cell.g},${cell.b})`;
+          ctx.fillText(cell.char, pad + cIdx * fontW, yPos);
+        });
+      });
+    } else {
+      ctx.fillStyle = style === 'matrix-binary' ? '#10B981' : '#F8FAFC';
+      ascii.rows.forEach((row, rIdx) => {
+        ctx.fillText(row.map((cell) => cell.char).join(''), pad, pad + rIdx * fontH);
+      });
+    }
     const outBlob = await canvasToBlobAsync(c, 'image/png');
     const outBytes = await blobToUint8Array(outBlob);
     const url = blobToPreviewUrl(outBlob, outBytes, 'image/png');
@@ -3198,8 +3253,8 @@ export async function executeImageStudioTool(
       fileName: `${baseName}_${style}_ascii.png`,
       width: c.width,
       height: c.height,
-      summary: `Rendered ${ascii.colsCount}×${ascii.rowsCount} ${style} ASCII/Matrix art canvas.`,
-      extraMeta: { asciiText: ascii.text },
+      summary: `Rendered ${ascii.colsCount}×${ascii.rowsCount} ${style} ASCII/Matrix art canvas (${useRgbColor ? 'RGB color' : 'monochrome'}).`,
+      extraMeta: { asciiText: ascii.text, colorMode: useRgbColor ? 'rgb' : 'monochrome' },
     };
   }
 

@@ -31,6 +31,7 @@ import {
   readTextFromClipboard,
 } from '../utils/browserCapabilities';
 import { saveBytesNativelyOrDownload } from '../utils/nativeAndroidBridge';
+import { getGuestProtectedTextProps } from '../utils/guestGuard';
 
 const FINANCE_DISPLAY_CURRENCIES = ['₹', '$', '€', '£', '¥'] as const;
 const DISPLAY_CURRENCY_KEY = 'fileworks_calc_currency_v1';
@@ -412,6 +413,7 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
   isGuestMode = false,
   onRequireLogin,
 }) => {
+  const guestTextProps = getGuestProtectedTextProps(isGuestMode, onRequireLogin, 'copy encoded outputs');
   const onSaveCalcHistoryEntry = (
     summaryLabel: string,
     resultValue: string,
@@ -5543,7 +5545,10 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     rows={8}
                     value={res.output}
                     placeholder="Translated output appears here..."
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs font-mono text-emerald-700 dark:text-emerald-300"
+                    onCopy={guestTextProps.onCopy}
+                    onCut={guestTextProps.onCut}
+                    onContextMenu={guestTextProps.onContextMenu}
+                    className={`w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs font-mono text-emerald-700 dark:text-emerald-300 ${guestTextProps.guestSelectClassName}`}
                   />
                 )}
               </div>
@@ -5784,7 +5789,10 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     readOnly
                     rows={7}
                     value={morseRes.output}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-sm font-mono tracking-wider text-emerald-700 dark:text-emerald-300"
+                    onCopy={guestTextProps.onCopy}
+                    onCut={guestTextProps.onCut}
+                    onContextMenu={guestTextProps.onContextMenu}
+                    className={`w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-sm font-mono tracking-wider text-emerald-700 dark:text-emerald-300 ${guestTextProps.guestSelectClassName}`}
                   />
                 </div>
 
@@ -5992,7 +6000,10 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     readOnly
                     rows={8}
                     value={cipherRes.output}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs font-mono text-emerald-700 dark:text-emerald-300"
+                    onCopy={guestTextProps.onCopy}
+                    onCut={guestTextProps.onCut}
+                    onContextMenu={guestTextProps.onContextMenu}
+                    className={`w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs font-mono text-emerald-700 dark:text-emerald-300 ${guestTextProps.guestSelectClassName}`}
                   />
                 </div>
               </div>
@@ -6218,7 +6229,10 @@ export const ExtraToolsWorkbench: React.FC<ExtraToolsWorkbenchProps> = ({
                     readOnly
                     rows={8}
                     value={encRes.output}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs font-mono text-emerald-700 dark:text-emerald-300"
+                    onCopy={guestTextProps.onCopy}
+                    onCut={guestTextProps.onCut}
+                    onContextMenu={guestTextProps.onContextMenu}
+                    className={`w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs font-mono text-emerald-700 dark:text-emerald-300 ${guestTextProps.guestSelectClassName}`}
                   />
                 )}
               </div>

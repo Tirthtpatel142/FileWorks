@@ -261,6 +261,15 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({ onComplete }) =>
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleNext, handleBack, handleSkip, stepIndex]);
 
+  useEffect(() => {
+    return () => {
+      if (swipeRef.current.rafId !== null) {
+        window.cancelAnimationFrame(swipeRef.current.rafId);
+        swipeRef.current.rafId = null;
+      }
+    };
+  }, []);
+
   const resetStageTransform = () => {
     const el = stageRef.current;
     if (!el) return;

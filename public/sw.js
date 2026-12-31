@@ -1,6 +1,6 @@
 /* FileWorks Service Worker — Offline App-Shell & Safe Chunk Cache */
-const SHELL_CACHE = 'fileworks-shell-v8';
-const RUNTIME_CACHE = 'fileworks-runtime-v8';
+const SHELL_CACHE = 'fileworks-shell-v9';
+const RUNTIME_CACHE = 'fileworks-runtime-v9';
 
 const CORE_SHELL_ASSETS = [
   './',

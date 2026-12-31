@@ -153,6 +153,8 @@ export async function buildNestedZipBombArchive(
   });
 
   // Roll up fan-out tree layers without keeping expanded data in memory
+  let actualDepth = 0;
+  let cappedBySizeLimit = false;
   for (let d = 1; d <= depth; d++) {
     const parentZip = new JSZip();
     for (let f = 1; f <= fanout; f++) {
@@ -167,17 +169,19 @@ export async function buildNestedZipBombArchive(
       compression: 'DEFLATE',
       compressionOptions: { level: 9 },
     });
+    actualDepth = d;
     // Hard safety cap: abort further layering cleanly if compressed archive ever exceeded 3.5 MB
     if (currentLayerBytes.byteLength > 3.5 * 1024 * 1024) {
+      cappedBySizeLimit = d < depth;
       break;
     }
     onProgress?.(20 + Math.round((d / depth) * 75));
   }
 
-  const totalLeafFiles = Math.pow(fanout, depth);
-  // Count inner archives recursively (sum of fanout^1 .. fanout^depth)
+  const totalLeafFiles = Math.pow(fanout, actualDepth);
+  // Count inner archives recursively (sum of fanout^1 .. fanout^actualDepth)
   let totalInnerArchives = 0;
-  for (let d = 1; d <= depth; d++) {
+  for (let d = 1; d <= actualDepth; d++) {
     totalInnerArchives += Math.pow(fanout, d);
   }
   const virtualUncompressedBytes = leafByteCount * totalLeafFiles;
@@ -187,13 +191,13 @@ export async function buildNestedZipBombArchive(
   onProgress?.(100);
   return {
     zipBytes: currentLayerBytes,
-    fileName: `fileworks_nested_audit_d${depth}_f${fanout}.zip`,
+    fileName: `fileworks_nested_audit_d${actualDepth}_f${fanout}${cappedBySizeLimit ? '_capped' : ''}.zip`,
     compressedBytes: currentLayerBytes.byteLength,
     virtualUncompressedBytes,
     expansionRatio,
     totalInnerArchives,
     totalLeafFiles,
-    depth,
+    depth: actualDepth,
     fanout,
   };
 }
