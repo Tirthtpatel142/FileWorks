@@ -1,0 +1,181 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-label="FileWorks — Unified PDF, Image and Precision Workstation">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070B14" />
+      <stop offset="55%" stop-color="#0B1222" />
+      <stop offset="100%" stop-color="#0D162B" />
+    </linearGradient>
+
+    <radialGradient id="glowBlue" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="glowEmerald" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="logoFill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="50%" stop-color="#4F46E5" />
+      <stop offset="100%" stop-color="#0EA5E9" />
+    </linearGradient>
+
+    <linearGradient id="accentSweep" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0" />
+      <stop offset="50%" stop-color="#60A5FA" stop-opacity="1" />
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0" />
+    </linearGradient>
+
+    <linearGradient id="borderGlow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#6366F1" stop-opacity="0.25" />
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.45" />
+    </linearGradient>
+
+    <pattern id="gridDots" x="0" y="0" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#334155" fill-opacity="0.45" />
+    </pattern>
+
+    <clipPath id="cardClip">
+      <rect x="4" y="4" width="1192" height="332" rx="24" />
+    </clipPath>
+
+    <style>
+      .title { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif; font-weight: 800; letter-spacing: -0.03em; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif; font-weight: 500; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-weight: 600; }
+      @keyframes floatSlow {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-6px); }
+      }
+      @keyframes floatReverse {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(5px); }
+      }
+      @keyframes pulseSoft {
+        0%, 100% { opacity: 0.72; }
+        50% { opacity: 1; }
+      }
+      @keyframes dashFlow {
+        to { stroke-dashoffset: -48; }
+      }
+      .float-logo { animation: floatSlow 5.5s ease-in-out infinite; }
+      .float-card { animation: floatReverse 6.5s ease-in-out infinite; }
+      .pulse-dot { animation: pulseSoft 2.4s ease-in-out infinite; }
+      .flow-line { stroke-dasharray: 6 6; animation: dashFlow 2.2s linear infinite; }
+    </style>
+  </defs>
+
+  <g clip-path="url(#cardClip)">
+    <!-- Base Surface & Subtle Dot Grid -->
+    <rect x="4" y="4" width="1192" height="332" rx="24" fill="url(#bgGrad)" />
+    <rect x="4" y="4" width="1192" height="332" fill="url(#gridDots)" opacity="0.6" />
+
+    <!-- Animated Ambient Glows -->
+    <circle cx="220" cy="120" r="240" fill="url(#glowBlue)">
+      <animate attributeName="cx" values="200;270;200" dur="10s" repeatCount="indefinite" />
+      <animate attributeName="cy" values="110;150;110" dur="10s" repeatCount="indefinite" />
+    </circle>
+    <circle cx="980" cy="240" r="230" fill="url(#glowEmerald)">
+      <animate attributeName="cx" values="980;920;980" dur="11s" repeatCount="indefinite" />
+      <animate attributeName="cy" values="240;190;240" dur="11s" repeatCount="indefinite" />
+    </circle>
+
+    <!-- Left Section: Animated FileWorks Emblem + Title -->
+    <g class="float-logo">
+      <rect x="64" y="74" width="96" height="96" rx="24" fill="url(#logoFill)" stroke="#93C5FD" stroke-opacity="0.45" stroke-width="1.5" />
+      <!-- Layered geometric document-prism icon -->
+      <path d="M92 98 H122 L134 110 V146 C134 148.2 132.2 150 130 150 H92 C89.8 150 88 148.2 88 146 V102 C88 99.8 89.8 98 92 98 Z" fill="#FFFFFF" fill-opacity="0.16" stroke="#FFFFFF" stroke-width="2" />
+      <path d="M122 98 V110 H134" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linejoin="round" />
+      <rect x="97" y="119" width="28" height="4" rx="2" fill="#FFFFFF" />
+      <rect x="97" y="128" width="21" height="4" rx="2" fill="#BAE6FD" />
+      <rect x="97" y="137" width="15" height="4" rx="2" fill="#6EE7B7" />
+
+      <!-- Orbiting precision ring -->
+      <circle cx="112" cy="122" r="56" fill="none" stroke="#60A5FA" stroke-opacity="0.24" stroke-width="1.2" stroke-dasharray="4 6">
+        <animateTransform attributeName="transform" type="rotate" from="0 112 122" to="360 112 122" dur="22s" repeatCount="indefinite" />
+      </circle>
+      <circle cx="168" cy="122" r="3.5" fill="#34D399">
+        <animateTransform attributeName="transform" type="rotate" from="0 112 122" to="360 112 122" dur="22s" repeatCount="indefinite" />
+      </circle>
+    </g>
+
+    <!-- Brand Headline -->
+    <g>
+      <rect x="184" y="72" width="188" height="24" rx="12" fill="#1E293B" fill-opacity="0.85" stroke="#3B82F6" stroke-opacity="0.45" />
+      <circle cx="199" cy="84" r="4" fill="#10B981" class="pulse-dot" />
+      <text x="211" y="88" fill="#93C5FD" font-size="11" class="mono">CLIENT-SIDE · ZERO-UPLOAD</text>
+
+      <text x="182" y="142" fill="#F8FAFC" font-size="52" class="title">FileWorks</text>
+      <text x="184" y="176" fill="#CBD5E1" font-size="18" class="sub">Unified PDF, Image &amp; Precision Workstation</text>
+
+      <!-- Sweeping highlight bar -->
+      <rect x="184" y="192" width="440" height="2.5" rx="1.25" fill="#1E293B" />
+      <rect x="184" y="192" width="140" height="2.5" rx="1.25" fill="url(#accentSweep)">
+        <animate attributeName="x" values="184;484;184" dur="4.2s" repeatCount="indefinite" />
+      </rect>
+    </g>
+
+    <!-- Bottom Stat Pills -->
+    <g transform="translate(64, 238)">
+      <rect x="0" y="0" width="134" height="44" rx="12" fill="#0F172A" fill-opacity="0.88" stroke="#3B82F6" stroke-opacity="0.38" />
+      <text x="16" y="20" fill="#60A5FA" font-size="14" class="title">66 Tools</text>
+      <text x="16" y="34" fill="#94A3B8" font-size="11" class="mono">PDF Studio</text>
+
+      <rect x="148" y="0" width="152" height="44" rx="12" fill="#0F172A" fill-opacity="0.88" stroke="#6366F1" stroke-opacity="0.38" />
+      <text x="164" y="20" fill="#A5B4FC" font-size="14" class="title">60 + 312</text>
+      <text x="164" y="34" fill="#94A3B8" font-size="11" class="mono">Image &amp; Filters</text>
+
+      <rect x="314" y="0" width="142" height="44" rx="12" fill="#0F172A" fill-opacity="0.88" stroke="#10B981" stroke-opacity="0.38" />
+      <text x="330" y="20" fill="#6EE7B7" font-size="14" class="title">44 Tools</text>
+      <text x="330" y="34" fill="#94A3B8" font-size="11" class="mono">Extra &amp; ZIP Lab</text>
+
+      <rect x="470" y="0" width="154" height="44" rx="12" fill="#0F172A" fill-opacity="0.88" stroke="#38BDF8" stroke-opacity="0.38" />
+      <text x="486" y="20" fill="#7DD3FC" font-size="14" class="title">Web · APK</text>
+      <text x="486" y="34" fill="#94A3B8" font-size="11" class="mono">PWA + Capacitor</text>
+    </g>
+
+    <!-- Right Section: Animated Mini Studio Pipeline Card -->
+    <g class="float-card">
+      <rect x="738" y="54" width="398" height="232" rx="18" fill="#0F172A" fill-opacity="0.92" stroke="#334155" stroke-width="1.2" />
+      <!-- Window Chrome Dots -->
+      <circle cx="762" cy="76" r="5" fill="#F43F5E" fill-opacity="0.8" />
+      <circle cx="780" cy="76" r="5" fill="#F59E0B" fill-opacity="0.8" />
+      <circle cx="798" cy="76" r="5" fill="#10B981" fill-opacity="0.8" />
+      <text x="820" y="80" fill="#94A3B8" font-size="11" class="mono">fileworks://on-device-pipeline</text>
+      <line x1="738" y1="96" x2="1136" y2="96" stroke="#1E293B" stroke-width="1" />
+
+      <!-- Pipeline Nodes -->
+      <rect x="762" y="122" width="102" height="54" rx="11" fill="#1E293B" stroke="#3B82F6" stroke-opacity="0.5" />
+      <text x="776" y="145" fill="#93C5FD" font-size="11" class="mono">1. INPUT</text>
+      <text x="776" y="163" fill="#E2E8F0" font-size="12" class="sub">Local File</text>
+
+      <path d="M864 149 H894" stroke="#60A5FA" stroke-width="2" class="flow-line" />
+
+      <rect x="894" y="122" width="106" height="54" rx="11" fill="#172554" stroke="#60A5FA" stroke-opacity="0.7" />
+      <text x="908" y="145" fill="#BAE6FD" font-size="11" class="mono">2. WORKER</text>
+      <text x="908" y="163" fill="#FFFFFF" font-size="12" class="sub">WASM / GPU</text>
+
+      <path d="M1000 149 H1028" stroke="#34D399" stroke-width="2" class="flow-line" />
+
+      <rect x="1028" y="122" width="84" height="54" rx="11" fill="#064E3B" fill-opacity="0.7" stroke="#10B981" stroke-opacity="0.65" />
+      <text x="1040" y="145" fill="#6EE7B7" font-size="11" class="mono">3. SAVE</text>
+      <text x="1040" y="163" fill="#ECFDF5" font-size="12" class="sub">Export</text>
+
+      <!-- Live Animated Progress Bar -->
+      <rect x="762" y="200" width="350" height="8" rx="4" fill="#1E293B" />
+      <rect x="762" y="200" width="110" height="8" rx="4" fill="url(#logoFill)">
+        <animate attributeName="width" values="90;350;90" dur="4.8s" repeatCount="indefinite" />
+      </rect>
+
+      <text x="762" y="234" fill="#94A3B8" font-size="11" class="mono">STATUS: 170 TOOLS READY · ZERO SERVER UPLOAD</text>
+      <rect x="762" y="248" width="146" height="22" rx="6" fill="#10B981" fill-opacity="0.14" stroke="#10B981" stroke-opacity="0.4" />
+      <text x="774" y="263" fill="#6EE7B7" font-size="11" class="mono">✓ OFFLINE VERIFIED</text>
+    </g>
+  </g>
+
+  <!-- Crisp Outer Border -->
+  <rect x="4" y="4" width="1192" height="332" rx="24" fill="none" stroke="url(#borderGlow)" stroke-width="1.5" />
+</svg>

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 18" width="1200" height="18" role="presentation">
+  <defs>
+    <linearGradient id="divTrack" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0" />
+      <stop offset="25%" stop-color="#3B82F6" stop-opacity="0.35" />
+      <stop offset="50%" stop-color="#6366F1" stop-opacity="0.55" />
+      <stop offset="75%" stop-color="#10B981" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="divPulse" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0" />
+      <stop offset="50%" stop-color="#93C5FD" stop-opacity="1" />
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0" />
+    </linearGradient>
+    <clipPath id="lineClip">
+      <rect x="60" y="7.5" width="1080" height="3" rx="1.5" />
+    </clipPath>
+  </defs>
+  <rect x="60" y="7.5" width="1080" height="3" rx="1.5" fill="url(#divTrack)" />
+  <g clip-path="url(#lineClip)">
+    <rect x="-180" y="7.5" width="240" height="3" rx="1.5" fill="url(#divPulse)">
+      <animate attributeName="x" values="-180;1160" dur="3.6s" repeatCount="indefinite" />
+    </rect>
+  </g>
+</svg>

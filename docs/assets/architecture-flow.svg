@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 250" width="1100" height="250" role="img" aria-label="FileWorks On-Device Processing Architecture">
+  <defs>
+    <linearGradient id="archBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070B14" />
+      <stop offset="100%" stop-color="#0F172A" />
+    </linearGradient>
+    <linearGradient id="coreGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1D4ED8" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#4338CA" stop-opacity="0.35" />
+    </linearGradient>
+    <style>
+      .h { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif; font-weight: 700; }
+      .p { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif; font-weight: 500; }
+      .m { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-weight: 600; }
+      @keyframes stream {
+        to { stroke-dashoffset: -36; }
+      }
+      .wire { stroke-dasharray: 6 6; animation: stream 1.8s linear infinite; }
+    </style>
+  </defs>
+
+  <rect x="2" y="2" width="1096" height="246" rx="20" fill="url(#archBg)" stroke="#334155" stroke-width="1.2" />
+
+  <!-- Column 1: Local Inputs -->
+  <text x="42" y="42" fill="#93C5FD" font-size="11" class="m">01 · LOCAL INPUTS (STAY ON DEVICE)</text>
+  <rect x="42" y="58" width="236" height="44" rx="10" fill="#1E293B" fill-opacity="0.85" stroke="#3B82F6" stroke-opacity="0.45" />
+  <text x="58" y="85" fill="#F8FAFC" font-size="13" class="h">PDF Documents (Encrypted / Multi)</text>
+
+  <rect x="42" y="112" width="236" height="44" rx="10" fill="#1E293B" fill-opacity="0.85" stroke="#6366F1" stroke-opacity="0.45" />
+  <text x="58" y="139" fill="#F8FAFC" font-size="13" class="h">Images, SVG, Vector &amp; Sprites</text>
+
+  <rect x="42" y="166" width="236" height="44" rx="10" fill="#1E293B" fill-opacity="0.85" stroke="#0EA5E9" stroke-opacity="0.45" />
+  <text x="58" y="193" fill="#F8FAFC" font-size="13" class="h">Data, Text, Barcodes &amp; ZIP</text>
+
+  <!-- Wires Left -> Center -->
+  <path id="w1" d="M278 80 C328 80, 328 125, 378 125" fill="none" stroke="#3B82F6" stroke-width="2" class="wire" />
+  <path id="w2" d="M278 134 H378" fill="none" stroke="#6366F1" stroke-width="2" class="wire" />
+  <path id="w3" d="M278 188 C328 188, 328 142, 378 142" fill="none" stroke="#0EA5E9" stroke-width="2" class="wire" />
+
+  <circle r="4" fill="#60A5FA">
+    <animateMotion dur="2.2s" repeatCount="indefinite" path="M278 80 C328 80, 328 125, 378 125" />
+  </circle>
+  <circle r="4" fill="#A5B4FC">
+    <animateMotion dur="1.9s" repeatCount="indefinite" path="M278 134 H378" />
+  </circle>
+  <circle r="4" fill="#38BDF8">
+    <animateMotion dur="2.4s" repeatCount="indefinite" path="M278 188 C328 188, 328 142, 378 142" />
+  </circle>
+
+  <!-- Column 2: Engine Core -->
+  <rect x="378" y="42" width="344" height="176" rx="16" fill="url(#coreGrad)" stroke="#60A5FA" stroke-opacity="0.6" stroke-width="1.4" />
+  <text x="402" y="68" fill="#BAE6FD" font-size="11" class="m">02 · ON-DEVICE EXECUTION ENGINE</text>
+
+  <rect x="400" y="84" width="144" height="52" rx="10" fill="#0B1222" stroke="#3B82F6" stroke-opacity="0.45" />
+  <text x="414" y="106" fill="#FFFFFF" font-size="12" class="h">pdf-lib + pdfjs-dist</text>
+  <text x="414" y="124" fill="#94A3B8" font-size="10.5" class="m">Canvas &amp; Encrypt</text>
+
+  <rect x="556" y="84" width="144" height="52" rx="10" fill="#0B1222" stroke="#6366F1" stroke-opacity="0.45" />
+  <text x="570" y="106" fill="#FFFFFF" font-size="12" class="h">Web Workers</text>
+  <text x="570" y="124" fill="#94A3B8" font-size="10.5" class="m">312 Shaders &amp; Canvas</text>
+
+  <rect x="400" y="148" width="144" height="52" rx="10" fill="#0B1222" stroke="#0EA5E9" stroke-opacity="0.45" />
+  <text x="414" y="170" fill="#FFFFFF" font-size="12" class="h">Web Crypto + ZIP</text>
+  <text x="414" y="188" fill="#94A3B8" font-size="10.5" class="m">AES-GCM &amp; Header Lab</text>
+
+  <rect x="556" y="148" width="144" height="52" rx="10" fill="#0B1222" stroke="#10B981" stroke-opacity="0.45" />
+  <text x="570" y="170" fill="#FFFFFF" font-size="12" class="h">Preview-First UI</text>
+  <text x="570" y="188" fill="#94A3B8" font-size="10.5" class="m">100dvh + Guest Gate</text>
+
+  <!-- Wires Center -> Right -->
+  <path d="M722 125 C772 125, 772 80, 822 80" fill="none" stroke="#10B981" stroke-width="2" class="wire" />
+  <path d="M722 134 H822" fill="none" stroke="#34D399" stroke-width="2" class="wire" />
+  <path d="M722 142 C772 142, 772 188, 822 188" fill="none" stroke="#38BDF8" stroke-width="2" class="wire" />
+
+  <circle r="4" fill="#34D399">
+    <animateMotion dur="2.1s" repeatCount="indefinite" path="M722 125 C772 125, 772 80, 822 80" />
+  </circle>
+  <circle r="4" fill="#6EE7B7">
+    <animateMotion dur="1.8s" repeatCount="indefinite" path="M722 134 H822" />
+  </circle>
+  <circle r="4" fill="#7DD3FC">
+    <animateMotion dur="2.3s" repeatCount="indefinite" path="M722 142 C772 142, 772 188, 822 188" />
+  </circle>
+
+  <!-- Column 3: Delivery Targets -->
+  <text x="822" y="42" fill="#6EE7B7" font-size="11" class="m">03 · MULTI-PLATFORM TARGETS</text>
+  <rect x="822" y="58" width="236" height="44" rx="10" fill="#064E3B" fill-opacity="0.45" stroke="#10B981" stroke-opacity="0.55" />
+  <text x="838" y="85" fill="#ECFDF5" font-size="13" class="h">GitHub Pages Web App</text>
+
+  <rect x="822" y="112" width="236" height="44" rx="10" fill="#064E3B" fill-opacity="0.45" stroke="#34D399" stroke-opacity="0.55" />
+  <text x="838" y="139" fill="#ECFDF5" font-size="13" class="h">Installable Offline PWA</text>
+
+  <rect x="822" y="166" width="236" height="44" rx="10" fill="#064E3B" fill-opacity="0.45" stroke="#38BDF8" stroke-opacity="0.55" />
+  <text x="838" y="193" fill="#ECFDF5" font-size="13" class="h">Capacitor Android APK</text>
+</svg>
